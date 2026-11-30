@@ -244,6 +244,36 @@ describe("crashes, retries and acceptance (B-I10–B-I16)", () => {
     expect((await keys())["A:org-a:2031-11"].firstAcceptedAt).not.toBeNull();
   });
 
+  it("B-I34 (D3): lease lost before the acceptance write: leaseLost, no M1 request, not reported as ran; the new holder's lease survives release", async () => {
+    await setState({ watchingSince: await dbNow() });
+    // Another run takes the lease after M2, then the REAL recordOutcome runs and its fence throws LeaseLostError.
+    const stolen = deps({
+      detect: withA,
+      store: {
+        recordOutcome: async (db, leaseId, o) => {
+          await prisma.$executeRaw`UPDATE "MonitorState" SET "leaseId" = 'other-run' WHERE id = 1`;
+          return store.recordOutcome(db, leaseId, o);
+        },
+      },
+    });
+    const r = await monitor(stolen.deps);
+    expect(r).toEqual({ outcome: "leaseLost" });
+    expect(r).not.toHaveProperty("acceptanceRecorded");
+    expect(stolen.hc.m1()).toEqual([]);
+    expect(stolen.hc.m2()).toEqual(["success", "fail"]); // M2 was already sent before the lease loss surfaced
+    expect((await keys())["A:org-a:2031-11"].firstAcceptedAt).toBeNull();
+    expect((await state()).leaseId).toBe("other-run"); // release() did not clear a lease this run no longer holds
+  });
+
+  it("B-I35 (D3 control): any other acceptance-write error still runs: acceptanceRecorded false, keys pending, M1 pinged", async () => {
+    await setState({ watchingSince: await dbNow() });
+    const failing = deps({ detect: withA, store: { recordOutcome: () => Promise.reject(new Error("db down")) } });
+    const r = await monitor(failing.deps);
+    expect(r).toMatchObject({ outcome: "ran", m2: "accepted", m1: "accepted", acceptanceRecorded: false });
+    expect(failing.hc.m1().map((c) => c.kind)).toEqual(["success"]);
+    expect((await keys())["A:org-a:2031-11"].firstAcceptedAt).toBeNull();
+  });
+
   it("B-I13: acceptance marks exactly the counted keys; a key added while the /fail was in flight is not marked", async () => {
     await setState({ watchingSince: await dbNow() });
     const hc = fakeHc(async (c) => {

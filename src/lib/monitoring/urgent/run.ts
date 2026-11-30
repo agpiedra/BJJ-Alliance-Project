@@ -151,6 +151,8 @@ export async function runUrgentMonitor(deps: UrgentMonitorDeps): Promise<UrgentM
         errorCode: m2.failAccepted ? null : m2.result,
       });
     } catch (error) {
+      // A lost lease is not a failed write: the outer handler maps it to leaseLost (no M1, never "ran").
+      if (error instanceof defaultStore.LeaseLostError) throw error;
       // Not marked accepted: the keys stay pending and are sent again next run (a duplicate email is possible, never a lost key).
       acceptanceRecorded = false;
       console.error("[urgent-monitor] acceptance not recorded", { error: safeErrorCode(error) });
