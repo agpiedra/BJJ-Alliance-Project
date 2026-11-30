@@ -12,8 +12,8 @@ import { getTestPrismaClient } from "../helpers/test-db";
  *  - the page gate = the real `getTenantContext` / `requireTenantContext`, fed the session that handler returned. Only
  *    `auth()` is pointed at that session, because `next/headers` (where it reads the cookie) does not exist outside a
  *    request; everything after it is unmodified.
- * No email is involved. Records the CURRENT redirect (to /no-organization-access) — a known gap tracked separately:
- * this person still has another academy, and the academy picker would be the better destination.
+ * No email is involved. F1 (docs/STAFF_REMOVAL_FOLLOWUPS.md): the same session is re-resolved the way sign-in does —
+ * their one remaining academy (B) — instead of landing on /no-organization-access; academy A stays refused.
  */
 vi.mock("@/lib/after-response", () => ({ scheduleAfterResponse: () => true }));
 vi.mock("next-intl/server", async (importOriginal) => ({ ...(await importOriginal<object>()), getLocale: async () => "en" }));
@@ -128,15 +128,15 @@ describe("remove from academy — the real session of someone in two academies",
     expect(await removeStaffMembership(ownerCtx, inA.id)).toEqual({ ok: true });
 
     // 3. The SAME cookie, next request: the session itself is still valid (removal does not end sessions) and still
-    //    points at A, but the gate re-checks membership and refuses A.
+    //    points at A. The gate re-checks membership, refuses A, and (F1) re-resolves as sign-in would: B, their one
+    //    remaining academy — not /no-organization-access. A itself stays refused.
     const after = await readSession(first.cookie);
     expect(after?.user?.id).toBe(coach.id);
     expect(after?.activeOrganizationId).toBe(academyA.organizationId);
     currentSession = after;
-    expect(await getTenantContext()).toEqual({ status: "NO_MEMBERSHIP" });
-    // CURRENT behaviour, recorded: they are sent to "no organization access" although they still belong to B.
-    // (Tracked separately: the academy picker / the remaining academy would be the better destination.)
-    expect(await gate(after)).toEqual({ redirect: "/en/no-organization-access" });
+    expect(await getTenantContext()).toMatchObject({ status: "OK", context: { organizationId: academyB.organizationId, organizationRole: "INSTRUCTOR" } });
+    expect(await gate(after)).toMatchObject({ context: { organizationId: academyB.organizationId, organizationRole: "INSTRUCTOR" } });
+    await expect(requireOrganizationAccess(coach.id, academyA.organizationId)).rejects.toMatchObject({ result: { status: "NO_MEMBERSHIP" } });
 
     // 4. Academy B untouched: same membership row and assignments, and access there works.
     expect(await prisma.organizationMembership.findUniqueOrThrow({ where: { id: inB.id } })).toEqual(bBefore.membership);

@@ -312,6 +312,116 @@ describe("getTenantContext", () => {
   });
 });
 
+describe("getTenantContext — F1: the selected organization no longer grants access", () => {
+  const f1Suffix = `${Date.now()}-${Math.floor(Math.random() * 1e9)}`;
+  const f1OrgIds: string[] = [];
+  const f1UserIds: string[] = [];
+  let k = 0;
+
+  async function org(status: "ACTIVE" | "SUSPENDED" = "ACTIVE") {
+    k += 1;
+    const o = await prisma.organization.create({ data: { slug: `f1-org-${k}-${f1Suffix}`, name: `F1 org ${k}`, status } });
+    f1OrgIds.push(o.id);
+    return o.id;
+  }
+  async function person() {
+    k += 1;
+    const u = await prisma.user.create({ data: { email: `f1-user-${k}-${f1Suffix}@example.com`, passwordHash: "irrelevant", role: "DIRECTOR" } });
+    f1UserIds.push(u.id);
+    return u.id;
+  }
+  async function member(userId: string, organizationId: string, active = true) {
+    await prisma.organizationMembership.create({ data: { userId, organizationId, role: "ADMIN", active } });
+  }
+
+  afterAll(async () => {
+    await prisma.user.updateMany({ where: { id: { in: f1UserIds } }, data: { lastActiveOrganizationId: null } });
+    await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: f1OrgIds } } });
+    await prisma.organization.deleteMany({ where: { id: { in: f1OrgIds } } });
+    await prisma.user.deleteMany({ where: { id: { in: f1UserIds } } });
+  });
+
+  it("deactivated in the selected organization, one other active membership -> resolves to that one (as sign-in would)", async () => {
+    const a = await org();
+    const b = await org();
+    const u = await person();
+    await member(u, a, false);
+    await member(u, b);
+    currentSession = { user: { id: u }, activeOrganizationId: a };
+    expect(await getTenantContext()).toMatchObject({ status: "OK", context: { organizationId: b, actorUserId: u } });
+  });
+
+  it("removed from the selected organization (no membership row), one other -> resolves to that one", async () => {
+    const a = await org();
+    const b = await org();
+    const u = await person();
+    await member(u, b);
+    currentSession = { user: { id: u }, activeOrganizationId: a };
+    expect(await getTenantContext()).toMatchObject({ status: "OK", context: { organizationId: b } });
+  });
+
+  it("several other active memberships and the remembered choice is the LOST one -> the picker; the lost one is never re-selected", async () => {
+    const a = await org();
+    const b = await org();
+    const c = await org();
+    const u = await person();
+    await member(u, a, false);
+    await member(u, b);
+    await member(u, c);
+    await prisma.user.update({ where: { id: u }, data: { lastActiveOrganizationId: a } });
+    currentSession = { user: { id: u }, activeOrganizationId: a };
+    expect(await getTenantContext()).toEqual({ status: "NEEDS_ORGANIZATION_SELECTION" });
+  });
+
+  it("several others with a valid remembered choice -> that one", async () => {
+    const a = await org();
+    const b = await org();
+    const c = await org();
+    const u = await person();
+    await member(u, a, false);
+    await member(u, b);
+    await member(u, c);
+    await prisma.user.update({ where: { id: u }, data: { lastActiveOrganizationId: c } });
+    currentSession = { user: { id: u }, activeOrganizationId: a };
+    expect(await getTenantContext()).toMatchObject({ status: "OK", context: { organizationId: c } });
+  });
+
+  it("no other active membership in an ACTIVE organization -> NO_MEMBERSHIP, unchanged (a suspended organization is not offered)", async () => {
+    const a = await org();
+    const suspended = await org("SUSPENDED");
+    const u = await person();
+    await member(u, a, false);
+    await member(u, suspended);
+    currentSession = { user: { id: u }, activeOrganizationId: a };
+    expect(await getTenantContext()).toEqual({ status: "NO_MEMBERSHIP" });
+  });
+
+  it("REQUIRED: a deactivated USER keeps NO_MEMBERSHIP — never the picker, never another organization", async () => {
+    const a = await org();
+    const b = await org();
+    const c = await org();
+    const u = await person();
+    await member(u, a);
+    await member(u, b);
+    await member(u, c);
+    await prisma.user.update({ where: { id: u }, data: { active: false, lastActiveOrganizationId: b } });
+    currentSession = { user: { id: u }, activeOrganizationId: a };
+    expect(await getTenantContext()).toEqual({ status: "NO_MEMBERSHIP" });
+    await prisma.user.update({ where: { id: u }, data: { lastActiveOrganizationId: null } });
+    expect(await getTenantContext()).toEqual({ status: "NO_MEMBERSHIP" });
+  });
+
+  it("out of scope, unchanged: a SUSPENDED selected organization still returns ORG_NOT_ACTIVE even when another membership exists", async () => {
+    const a = await org("SUSPENDED");
+    const b = await org();
+    const u = await person();
+    await member(u, a);
+    await member(u, b);
+    currentSession = { user: { id: u }, activeOrganizationId: a };
+    expect(await getTenantContext()).toMatchObject({ status: "ORG_NOT_ACTIVE" });
+  });
+});
+
 describe("requireOrganizationAccess", () => {
   it("resolves a TenantContext for a valid membership + role, independent of any ambient session selector", async () => {
     const orgId = await getAllianceOrganizationId();

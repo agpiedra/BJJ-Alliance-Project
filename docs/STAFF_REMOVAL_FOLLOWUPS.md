@@ -24,6 +24,16 @@ re-resolve the way sign-in does: one membership → that academy; several → `/
 - That a removed academy can never be re-selected.
 - The copy on `/no-organization-access` for people who really have no membership.
 
+**Fix (branch `fix/f1-academy-picker`, not merged, not deployed):**
+- Where: `getTenantContext`. When the selected organization returns `NO_MEMBERSHIP` and `User.active` is true, it re-runs
+  `resolveActiveOrganizationForSignIn`: one remaining membership → that one (through `resolveContext` again); several →
+  `NEEDS_ORGANIZATION_SELECTION`; none → `NO_MEMBERSHIP` as before. A deactivated user keeps `NO_MEMBERSHIP`.
+- Selector: a page render cannot rewrite the token, so it still names A until the person picks one, signs in again, or
+  passes `/api/access/refresh`. That route now also rewrites the selector when it differs from the resolved organization.
+- Re-selection: the resolution, the picker page and its action only offer active memberships in ACTIVE organizations.
+- Out of scope, unchanged: a selected organization that is not ACTIVE (`ORG_NOT_ACTIVE` → `/organization-unavailable`),
+  and the copy on `/no-organization-access`.
+
 ## F2. Email addresses are not normalized consistently (pre-existing)
 
 | Path | What it does with the address |

@@ -238,6 +238,25 @@ describe("access: refresh, landing, and the role-less session", () => {
     expect(updateSpy.fn).not.toHaveBeenCalled();
   });
 
+  it("F1: a token whose selector names an organization the person lost is rewritten to the one they still have — even when the access claim itself is unchanged", async () => {
+    const a = await newOrganization();
+    const b = await newOrganization();
+    await prisma.organizationMembership.create({ data: { userId: a.ownerId, organizationId: b.organizationId, role: "ADMIN" } });
+    await prisma.organizationMembership.update({ where: { userId_organizationId: { userId: a.ownerId, organizationId: a.organizationId } }, data: { active: false } });
+    await prisma.user.update({ where: { id: a.ownerId }, data: { lastActiveOrganizationId: null } });
+
+    currentSession = { user: { id: a.ownerId }, activeOrganizationId: a.organizationId, access: STAFF_ONLY }; // still names A
+    expect(await refresh("/en/dashboard")).toEqual({ redirect: "/en/dashboard" });
+    expect(updateSpy.fn).toHaveBeenCalledTimes(1);
+    expect(updateSpy.fn).toHaveBeenCalledWith({ activeOrganizationId: b.organizationId });
+
+    // A token that already names the organization the database resolves is not rewritten needlessly.
+    updateSpy.fn.mockClear();
+    currentSession = { user: { id: a.ownerId }, activeOrganizationId: b.organizationId, access: STAFF_ONLY };
+    expect(await refresh("/en/dashboard")).toEqual({ redirect: "/en/dashboard" });
+    expect(updateSpy.fn).not.toHaveBeenCalled();
+  });
+
   it("tenant-less states go where every page sends them — choose an organization, no organization, organization unavailable — not to a generic refusal", async () => {
     const a = await newOrganization();
     const b = await newOrganization();
