@@ -9,9 +9,9 @@ import { resolveJobSchedule } from "@/lib/jobs/job-health";
 import { requestHealthcheck, urgentMonitorUrl } from "@/lib/jobs/heartbeat";
 import { keysFromRead, reconcile, FAULT_FINDINGS, FAULT_SCHEDULE, type KeyRow } from "@/lib/monitoring/urgent/keys";
 import { checkSchedule, judgeSlots, slotRunWindow, slotsDue, streakOps } from "@/lib/monitoring/urgent/slots";
-import { planM2 } from "@/lib/monitoring/urgent/plan";
+import { planM2, type M2Sequence } from "@/lib/monitoring/urgent/plan";
 import { encodeMonitorFault, encodeSummary } from "@/lib/monitoring/urgent/summary";
-import { executeM2, ping, type PingResult, type SendDeps } from "@/lib/monitoring/urgent/send";
+import { executeM2, ping, type M2Outcome, type PingResult, type SendDeps } from "@/lib/monitoring/urgent/send";
 import * as defaultStore from "@/lib/monitoring/urgent/store";
 
 /**
@@ -65,6 +65,23 @@ const faultParts = (rows: KeyRow[], scheduleReason: string | null) => {
   const parts: string[] = [];
   if (open.has(FAULT_SCHEDULE)) parts.push(`schedule=${scheduleReason ?? "unsupported"}`);
   if (open.has(FAULT_FINDINGS)) parts.push("findings=unavailable");
+  return parts;
+};
+
+/**
+ * D2: M2 delivery is reported on M1 in the same run (docs/dues/URGENT-M2-DELIVERY-POLICY-PROPOSAL.md).
+ * - `m2=notConfigured`: no M2 URL — every run, owed or not, because any future alert would be lost.
+ * - `m2=<code>` / `m2=rearm:<code>`: this run owed M2 content (`fail`/`rearmFail`) and Healthchecks did not answer 200
+ *   to the `/fail` — or the `rearm:` success ping failed, so the `/fail` was never sent.
+ * - `ack=unrecorded`: the outcome write failed, so an acceptance (if any) is not persisted; the keys are owed again.
+ * Owed content stays owed until delivered and recorded (planM2 ignores `clearedAt` for new and repeat keys), so a later
+ * run turns M1 green only after delivery — never merely because it had nothing to send.
+ */
+const deliveryParts = (m2Url: string | undefined, sequence: M2Sequence, m2: M2Outcome, acceptanceRecorded: boolean) => {
+  const parts: string[] = [];
+  if (!m2Url) parts.push("m2=notConfigured");
+  else if ((sequence === "fail" || sequence === "rearmFail") && !m2.failAccepted) parts.push(m2.rearmFailed ? `m2=rearm:${m2.result}` : `m2=${m2.result}`);
+  if (!acceptanceRecorded) parts.push("ack=unrecorded");
   return parts;
 };
 
@@ -139,7 +156,7 @@ export async function runUrgentMonitor(deps: UrgentMonitorDeps): Promise<UrgentM
       console.error("[urgent-monitor] acceptance not recorded", { error: safeErrorCode(error) });
     }
 
-    const parts = faultParts(rows, scheduleReason);
+    const parts = [...faultParts(rows, scheduleReason), ...deliveryParts(deps.urls.m2, plan.sequence, m2, acceptanceRecorded)];
     const m1 = await ping(deps.urls.m1, parts.length > 0 ? "fail" : "success", parts.length > 0 ? encodeMonitorFault(parts, runRef) : undefined, sendDeps);
     return {
       outcome: "ran",

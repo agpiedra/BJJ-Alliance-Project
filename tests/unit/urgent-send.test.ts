@@ -87,7 +87,7 @@ describe("executeM2: every sequence of design §7 (B-U16, B-U17)", () => {
   it("B-U17: rearmFail whose success fails twice stops M2 after 2 requests: no /fail, not accepted, signal unknown", async () => {
     const { outcome, calls } = await run("rearmFail", [null, 500]);
     expect(calls).toEqual(["GET success", "GET success"]);
-    expect(outcome).toEqual({ signal: "unknown", failAccepted: false, result: "notAccepted", requests: 2 });
+    expect(outcome).toEqual({ signal: "unknown", failAccepted: false, result: "notAccepted", requests: 2, rearmFailed: true });
   });
 
   it("fail: one /fail (+ one retry); failRefresh: one /fail, never retried, never counts as accepted content", async () => {

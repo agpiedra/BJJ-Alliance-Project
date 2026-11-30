@@ -1,69 +1,84 @@
-# D2 — M2 delivery failure: reporting and recovery policy (PROPOSAL, not approved, not implemented)
+# D2 — M2 delivery failure: same-run reporting on M1
 
-Status: proposal for the owner. Baseline: deployed 1c5769c (unchanged). Branch: `fix/urgent-m2-delivery-visibility`
-holds only tests that show today's behaviour. Nothing here is deployed, migrated or covered by drill X3.
+Status: policy approved by the owner (2026-11-30) **for local implementation only**. Implemented on branch
+`fix/urgent-m2-delivery-visibility` (based on the deployed 1c5769c, which is unchanged). Not pushed, merged, deployed or
+covered by drill X3.
 
-## 1. What happens today (1c5769c)
+## 1. Terms
 
-- M1 means "monitor alive and able to read" (`src/lib/jobs/heartbeat.ts:92`). The implementation plan sends M1
-  `/fail` only for an open `FAULT:schedule` / `FAULT:findings` or a failed read (D). No document puts M2 delivery on M1,
-  and none explicitly accepts it as out of scope.
-- `run.ts:142-143`: M1 gets `/success` whenever no FAULT key is open, whatever M2 returned.
-- M2 failure codes (`send.ts`): `notConfigured` (URL unset, no request); `notAccepted` (any 4xx except 429, no retry;
-  5xx / network / 5 s timeout, one retry after 5 s if ≥ 10 s of budget remain; a malformed URL behaves like a network
-  error); `rateLimited` (429, no retry).
-- On failure the keys stay pending (`firstAcceptedAt` null) and are retried every 15 min without limit. Every failing run is `rearmFail`; when its success ping fails, the alert `/fail` itself is never sent (`send.ts:75`). Requests per run: 0 (not configured), 1 (4xx/429), 2 (5xx/timeout with retry);
-  `lastErrorCode` / `lastAttemptAt` are overwritten each run and nothing reads them. The route answers HTTP 200
-  `ok:true, outcome:"ran"`.
-- Result: a wrong or missing M2 URL, a revoked check, or a sustained Healthchecks error for M2 means billing alerts are
-  never delivered while M1 stays green. This is the one way an alert disappears silently.
+- **Owed**: this run's plan has M2 content due — a new key (`firstAcceptedAt` null), a pending repeat
+  (`firstAcceptedAt` set, `repeatAcceptedAt` null) or the hourly reminder. Sequence `fail` or `rearmFail`.
+- **Sent**: at least one HTTP request for the alert `/fail` left the process. In `rearmFail` the success ping comes
+  first; if it fails, the run stops and the `/fail` is **not sent** (`send.ts:75`).
+- **Accepted by Healthchecks**: HTTP 200 to that `/fail` (`failAccepted`). Any other status, a timeout or a network
+  error is "not accepted" — even though Healthchecks may in fact have recorded a request whose response was lost.
+- **Acceptance persisted**: `recordOutcome` committed `firstAcceptedAt` / `repeatAcceptedAt` / `lastReminderAt` under
+  this run's lease. Until then the content is still owed and is sent again.
 
-## 2. Proposed rule
+## 2. Rule (implemented in `run.ts` `deliveryParts`)
 
-A run reports a fault on M1 when it owed M2 content and did not get it delivered:
+M1 gets `/fail` with these parts, after any existing fault parts (`schedule=…`, `findings=…`):
 
-| Condition at the end of the run | M1 | Fault part (≤ 100-byte body) |
-|---|---|---|
-| M2 URL not configured (any run, even with nothing due) | `/fail` | `m2=notConfigured` |
-| Sequence `fail`/`rearmFail` and the `/fail` was not sent or not accepted (in `rearmFail` a failed success ping stops before the `/fail`, `send.ts:75`) | `/fail` | `m2=notAccepted` or `m2=rateLimited` |
-| `recordOutcome` failed (acceptance not recorded) | `/fail` | `ack=unrecorded` |
-| `success` / `failRefresh` ping failed, nothing due | unchanged (success) | — (no content is lost: `m2LastSignal=unknown` forces a re-arm on the next due run) |
-| Otherwise | as today | as today |
+| Condition in this run | Part |
+|---|---|
+| M2 URL not configured (every run, owed or not: any future alert would be lost) | `m2=notConfigured` |
+| Owed, success ping of `rearmFail` failed → `/fail` not sent | `m2=rearm:<code>` (`notAccepted` / `rateLimited`) |
+| Owed, `/fail` sent but not accepted | `m2=<code>` (`notAccepted` / `rateLimited`) |
+| `recordOutcome` failed for any reason other than a lost lease | `ack=unrecorded` |
 
-- **No new state, no migration.** The decision uses only this run's plan and result.
-- **Transient failures:** 5xx / network / timeout are already retried once inside the run. A run that still fails
-  reports at once (K = 1). Reason: the contract is "alert within one hour"; waiting another 15-minute run to filter
-  blips spends a quarter of that budget, and a blip costs at most one M1 Down + one Up email.
-- **Recovery:** the first run whose `/fail` is accepted clears the fault part, so M1 returns to `/success`
-  (an Up transition). The pending keys are accepted then, exactly as today.
-- **Retries:** unchanged — pending keys are re-sent every run until accepted.
+Otherwise M1 behaves as before (success when no fault part). The body stays ≤ 100 bytes (`encodeMonitorFault`).
+Not a fault: a failed `success` or `failRefresh` ping when nothing is owed — no alert content is lost; `m2LastSignal`
+becomes `unknown`, which forces a re-arm (Up then Down) on the next owed run.
 
-## 3. Duplicate-alert risk
+## 3. Recovery — when M1 turns green again
 
-- M2 duplicates: unchanged. A `/fail` that Healthchecks recorded but we saw as a timeout is re-sent; the next
-  `rearmFail` makes a new Down transition and a second email. This is the existing, documented trade-off
-  ("a duplicate email is possible, never a lost key").
-- M1 adds one Down email per delivery-failure episode (Healthchecks emails on transitions, not per ping), plus an Up
-  email on recovery if the M1 integration sends Up notices.
+M1 is green only in a run with no fault part. Because owed content stays owed until it is accepted **and** persisted,
+"nothing to send" means "everything owed was delivered":
+- **Finding clears before delivery**: the key keeps `firstAcceptedAt` null and `planM2` ignores `clearedAt` for new
+  and repeat keys, so it is still owed and still sent; M1 stays red until it is accepted and persisted (tested).
+- **Only the acceptance write failed**: the keys are still owed; the next run sends again (a duplicate email is
+  possible) and turns green only after that acceptance is persisted (tested).
+- **No alert owed and M2 configured**: green (tested). With M2 unconfigured: red every run (tested).
+- **One accepted gap**: a failed hourly *reminder* stops being owed once every problem is cleared and its new/repeat
+  emails were delivered. The reminder for already-resolved, already-reported problems is then dropped by design.
 
-## 4. How delivery failure becomes visible
+## 4. Lease loss
 
-- M1 goes Down with a reason (`m2=…`, `ack=unrecorded`) within one run (≤ 15 min after the first failed send).
-- Boundary that remains: M1 and M2 live in the same Healthchecks account. A Healthchecks or mail-integration outage
-  that hits both is outside this system (proposal :395); this rule fixes the case where M2 alone is broken.
+- **D2 alone**: a lost lease at the acceptance write is swallowed (defect D3), so the run reports `ack=unrecorded`
+  on M1 — a `/fail`, never a success (tested).
+- **With D3** (branch `fix/urgent-lease-lost-acceptance`): the run returns `leaseLost` and sends no M1 ping at all,
+  like a lease lost at `persist` (tested on the combined local branch).
+- **Residual window (cannot be closed)**: the fence proves the lease at the moment `recordOutcome` commits; the M1 ping
+  follows. The lease lasts 125 s and the function is capped at 60 s (`maxDuration`), so the lease cannot expire in
+  between unless the platform overruns its own cap. An HTTP ping cannot be fenced atomically.
 
-## 5. Alternative (not recommended unless M1 noise is a concern)
+## 5. Retries, duplicates and uncertainty (unchanged semantics)
 
-K = 2 for transient codes, with a persisted consecutive-failure streak on `MonitorState` (additive migration).
-Cost: a migration and up to ~30 min more before a failing M2 is visible.
+- Owed content is re-sent every run (15 min) until accepted and persisted. Inside a run: 5xx / network / timeout get
+  one retry after 5 s when ≥ 10 s of budget remain; 4xx and 429 get none.
+- A `/fail` that Healthchecks recorded but whose response we lost (timeout) is re-sent; with `m2LastSignal=unknown`
+  the next run re-arms (Up then Down), so a **second email is possible**. Same after an unpersisted acceptance.
+  Unavoidable without an idempotency key on the Healthchecks side.
+- The stored `lastErrorCode` keeps only the latest code; the HTTP status itself is not stored.
 
-## 6. Tests after approval
+## 6. Emails on M1
 
-Invert the `CURRENT BEHAVIOUR (D2 blind spot)` tests on the branch: M1 `/fail` with the right part for each code, a
-clean recovery run turns M1 back to success, `success`/`failRefresh` failures do not fail M1, and the M2 re-send and
-duplicate behaviour stay as today.
+Healthchecks emails on transitions, not on every ping. Each green → red change on M1 is one Down email (and one Up
+email on recovery if the M1 integration sends Up notices). **Intermittent delivery creates multiple episodes**: fail,
+deliver, fail again is two Down emails (and Up emails between them). There is no damping (K = 1, by decision).
 
-## 7. Effect on X3
+## 7. What M1 can report vs. when M1 itself is unreachable
 
-None. X3 runs on 1c5769c with M2 working; it exercises no M2 failure path and must not be cited as covering one. If
-this policy ships before a later drill, the M1 expectations in that drill's runbook change (M1 Down when M2 fails).
+- **Reportable on M1**: M2 is broken while M1 works — wrong/revoked M2 URL (404), M2 check rate limited (429),
+  M2-only 5xx or timeouts, M2 URL unset, the outcome write failing.
+- **Not reportable on M1**:
+  - M1 URL unset: no monitor-health signal at all (route body `m1: "notConfigured"`; existing boundary).
+  - M1 ping fails (wrong M1 URL, M1 errors): nothing is sent; M1 goes late and Healthchecks marks it Down after its
+    grace period — only if Healthchecks itself is up.
+  - Healthchecks or its mail integration down: neither check can notify. Outside this system (proposal :395).
+  - The function is killed before the M1 ping (60 s cap): M1 goes late, as above.
+
+## 8. Effect on X3
+
+None. X3 runs the deployed 1c5769c with M2 working; it exercises no M2 failure path and must not be cited as covering
+one. If this ships before a later drill, that drill's M1 expectations change (M1 Down while M2 is failing).
