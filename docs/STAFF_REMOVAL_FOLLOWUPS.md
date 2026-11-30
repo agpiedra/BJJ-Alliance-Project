@@ -34,6 +34,20 @@ re-resolve the way sign-in does: one membership → that academy; several → `/
 - Out of scope, unchanged: a selected organization that is not ACTIVE (`ORG_NOT_ACTIVE` → `/organization-unavailable`),
   and the copy on `/no-organization-access`.
 
+**Browser validation, 2026-11-30 (local dev server + disposable DB; email blocked by the recipient policy):**
+- Users: 3 academies registered through /register-academy, approved by the super-admin, Owners via invitation links
+  (CLI `approve-organization.ts` manual link, as the panel withdraws links when email is blocked); 5 coaches invited
+  on /admin/staff and accepted (new account or "Join"). Removal = Owner's Deactivate then Remove from academy.
+- One remaining (A,B; session A): next page → B's dashboard; A's student URL → 404; selector still A after
+  navigation, rewritten to B by /api/access/refresh.
+- Stale mutation: "Regenerate code" on A's student page, rendered before removal and submitted after it → "Could not
+  regenerate"; code hash and `updatedAt` unchanged; one `organization.accessRefused` audit row in A; nothing in B.
+- Several remaining (A,B,C; session A): → /select-organization listing B and C only; picking C → C.
+- None remaining (A only): → /no-organization-access.
+- Deactivated user (`User.active=false`, set in the DB: no product UI does this): the session is rejected outright →
+  /login; the tenant gate is never reached (the F1 guard is covered by the integration test).
+- Suspended selected organization (B,C; session C; C suspended in /platform): → /organization-unavailable, not B.
+
 ## F2. Email addresses are not normalized consistently (pre-existing)
 
 | Path | What it does with the address |
