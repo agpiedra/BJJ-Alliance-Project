@@ -797,4 +797,35 @@ describe("P3: malformed stored findings never wedge the monitor", () => {
     expect(await occurrences("FAULT:findings")).toEqual([]);
     expect(await processed()).toBe(2);
   });
+
+  it("P3-4: a malformed run leaves earlier valid occurrences and its own stored JSON untouched; a valid run committing late after it still raises its evidence", async () => {
+    const now = await dbNow();
+    await setState({ watchingSince: new Date(now.getTime() - 2 * H3), slotCheckedThrough: lastDueSlot(now) });
+    // 1. An earlier valid run opens RUNERR:org-e (accepted).
+    await billingRun(new Date(now.getTime() - 60 * MIN), new Date(now.getTime() - 57 * MIN), cleanFindings({ global: 0, organizations: ["org-e"] }));
+    await monitor(deps().deps);
+    const before = (await keys())["RUNERR:org-e"];
+    expect(before).toMatchObject({ clearedAt: null, firstAcceptedAt: expect.any(Date) });
+
+    // 2. A malformed run (the latest finish): FAULT only; the existing occurrence keeps its identity, bounds and acceptance;
+    //    the stored JSON is left exactly as written (the monitor never writes JobRun), so it stays available for diagnosis.
+    const bad = { ...cleanFindings(), newMonthAtRisk: [{ ...A, onsetNotBefore: "not-a-date", evidenceAt: "2031-11-01T21:00:00.000Z" }] };
+    const malformed = await billingRun(new Date(now.getTime() - 15 * MIN), new Date(now.getTime() - 12 * MIN), bad);
+    await monitor(deps().deps);
+    const after = (await keys())["RUNERR:org-e"];
+    expect(after).toMatchObject({ key: before.key, occurrence: before.occurrence, clearedAt: null, onsetNotBefore: before.onsetNotBefore, evidenceAt: before.evidenceAt, firstAcceptedAt: before.firstAcceptedAt });
+    expect((await keys())["FAULT:findings"]).toMatchObject({ clearedAt: null });
+    expect((await prisma.jobRun.findUniqueOrThrow({ where: { id: malformed.id } })).urgentFindings).toEqual(bad);
+    expect((await state()).findingsHighWater).toEqual(malformed.finishedAt); // from the run's finishedAt column, not a findings date
+
+    // 3. A valid run that finished BEFORE the malformed one commits now (late): its evidence is still raised (late runs never
+    //    clear), so the malformed run's watermark does not skip it; the fault stays open.
+    await billingRun(new Date(now.getTime() - 40 * MIN), new Date(now.getTime() - 37 * MIN), cleanFindings({ global: 0, organizations: ["org-l"] }));
+    await monitor(deps().deps);
+    const k = await keys();
+    expect(k["RUNERR:org-l"]).toMatchObject({ clearedAt: null, firstAcceptedAt: expect.any(Date) });
+    expect(k["FAULT:findings"]).toMatchObject({ clearedAt: null });
+    expect(k["RUNERR:org-e"]).toMatchObject({ clearedAt: null }); // a late run never clears
+    expect(await processed()).toBe(3);
+  });
 });
