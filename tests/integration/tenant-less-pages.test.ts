@@ -186,6 +186,27 @@ describe("selectOrganization() never trusts a submitted organizationId without r
     expect(unstable_update).not.toHaveBeenCalled();
   });
 
+  it("F1: a forged picker submission for the academy just lost (still the session's selection) is refused — deactivated membership, then removed — and the picker stays the destination", async () => {
+    const { user, orgs } = await makeUserWithMemberships(2);
+    const lost = await prisma.organization.create({ data: { slug: `tenantless-lost-${suffix()}`, name: "Lost Academy", status: "ACTIVE" } });
+    cleanupOrganizationIds.push(lost.id);
+    await prisma.organizationMembership.create({ data: { userId: user.id, organizationId: lost.id, role: "ADMIN", active: false } });
+    await prisma.user.update({ where: { id: user.id }, data: { lastActiveOrganizationId: lost.id } });
+    currentSession = { user: { id: user.id, role: "ADMIN" }, activeOrganizationId: lost.id };
+
+    // Deactivated there: refused, the selector is not rewritten to the lost academy.
+    expect(await redirectTargetOf(selectOrganization("en", undefined, formData(lost.id)))).toBe("/en/select-organization");
+    expect(unstable_update).not.toHaveBeenCalled();
+    // Removed (row gone): same.
+    await prisma.organizationMembership.deleteMany({ where: { userId: user.id, organizationId: lost.id } });
+    expect(await redirectTargetOf(selectOrganization("en", undefined, formData(lost.id)))).toBe("/en/select-organization");
+    expect(unstable_update).not.toHaveBeenCalled();
+    // A remaining academy is still selectable from the same session.
+    await redirectTargetOf(selectOrganization("en", undefined, formData(orgs[1].id)));
+    expect(unstable_update).toHaveBeenCalledWith({ activeOrganizationId: orgs[1].id });
+    await prisma.user.update({ where: { id: user.id }, data: { lastActiveOrganizationId: null } });
+  });
+
   it("accepts an organizationId the user IS an active member of — calls unstable_update and redirects onward", async () => {
     const { user, orgs } = await makeUserWithMemberships(2);
     currentSession = { user: { id: user.id, role: "ADMIN" } };
