@@ -721,6 +721,8 @@ describe("P1b: slot catch-up is bounded by slots, not by JobRun rows (B-I34–B-
     expect(await slotKeys()).toEqual([]);
     expect((await monitor(noAccept().deps)).outcome).toBe("ran"); // nothing due: checkpoint unchanged
     expect((await state()).slotCheckedThrough).toEqual(slot(1));
+  });
+});
 
 describe("P3: malformed stored findings never wedge the monitor", () => {
   const cleanFindings = (runErrors: { global: number; organizations: string[] } = NO_ERRORS) => buildUrgentFindings({ runErrors, alerts: okReport() });
