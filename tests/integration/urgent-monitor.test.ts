@@ -15,6 +15,7 @@ const store = await import("../../src/lib/monitoring/urgent/store");
 const { prisma: appPrisma } = await import("../../src/lib/prisma");
 const { buildUrgentFindings, unavailableFindings } = await import("../../src/lib/dues/urgent-findings");
 const { detectGenerationAlertsDetailed } = await import("../../src/lib/dues/monthly-generation-alerts");
+const { MAX_SLOTS_PER_RUN } = await import("../../src/lib/monitoring/urgent/slots");
 type Deps = Parameters<typeof runUrgentMonitor>[0];
 
 const prisma = getTestPrismaClient();
@@ -613,5 +614,112 @@ describe("PR-B review fixes (B-I28–B-I32)", () => {
     await prisma.$executeRaw`UPDATE "MonitorState" SET "lastReminderAt" = "lastReminderAt" - interval '61 minutes' WHERE id = 1`;
     const reminder = deps({ detect: withA });
     expect(await monitor(reminder.deps)).toMatchObject({ sequence: "rearmFail", counts: { reminder: 1 } });
+  });
+});
+
+describe("P1b: slot catch-up is bounded by slots, not by JobRun rows (B-I34–B-I38)", () => {
+  const clean = () => buildUrgentFindings({ runErrors: NO_ERRORS, alerts: okReport() });
+  type Row = { jobName: string; status: "SUCCEEDED" | "RUNNING"; startedAt: Date; finishedAt: Date | null; urgentFindings?: never };
+  const run = (start: number, finish: number | null): Row => ({
+    jobName: "monthly-generation",
+    status: finish === null ? "RUNNING" : "SUCCEEDED",
+    startedAt: new Date(start),
+    finishedAt: finish === null ? null : new Date(finish),
+    ...(finish === null ? {} : { urgentFindings: clean() as never }),
+  });
+  /** Checkpoint `n` slots before the last due slot; one on-time run in every slot 1..n except `missed`. */
+  async function seed(n: number, missed: number[] = []) {
+    const ckpt = new Date(lastDueSlot(await dbNow()).getTime() - n * H3);
+    await setState({ watchingSince: ckpt, slotCheckedThrough: ckpt });
+    const data: Row[] = [];
+    for (let i = 1; i <= n; i++) if (!missed.includes(i)) data.push(run(ckpt.getTime() + i * H3 + MIN, ckpt.getTime() + i * H3 + 3 * MIN));
+    await prisma.jobRun.createMany({ data });
+    return { ckpt, slot: (i: number) => new Date(ckpt.getTime() + i * H3) };
+  }
+  const slotKeys = async () =>
+    (await prisma.urgentAlertKey.findMany({ where: { category: "SLOT" }, orderBy: { key: "asc" } })).map((k) => ({ key: k.key, missedCount: k.missedCount }));
+  /** M2 never accepts, so judged SLOT keys are never deleted and stay countable across ticks. */
+  const noAccept = () => deps({}, fakeHc((c) => (c.check === "M2" ? 500 : 200)));
+  const expectedKeys = (slots: Date[]) => slots.map((s) => ({ key: `${slotKeyOf(s)}#1`, missedCount: 1 })).sort((a, b) => a.key.localeCompare(b.key));
+
+  it("B-I34: > 1000 runs in a 1000-slot window (one extra manual run) no longer wedges: 1000 slots judged, the rest next tick", async () => {
+    const { slot } = await seed(MAX_SLOTS_PER_RUN + 5);
+    await prisma.jobRun.createMany({ data: [run(slot(5).getTime() + 60 * MIN, slot(5).getTime() + 62 * MIN)] });
+    expect((await monitor(deps().deps)).outcome).toBe("ran");
+    expect((await state()).slotCheckedThrough).toEqual(slot(MAX_SLOTS_PER_RUN));
+    expect((await monitor(deps().deps)).outcome).toBe("ran");
+    expect((await state()).slotCheckedThrough).toEqual(slot(MAX_SLOTS_PER_RUN + 5));
+    expect(await slotKeys()).toEqual([]); // every slot kept
+  }, 120_000);
+
+  it("B-I35: 1001 runs inside ONE slot window: the slot is still judged (kept by its one qualifying run; missed when none qualifies)", async () => {
+    const { slot } = await seed(2, [1, 2]);
+    const s1 = slot(1).getTime();
+    // Slot 1: 1000 duplicates that cannot keep it (unfinished, or finished after the deadline), then one that can.
+    const dups = Array.from({ length: 1000 }, (_, i) => (i % 2 === 0 ? run(s1 + MIN, null) : run(s1 + MIN, s1 + 11 * MIN)));
+    await prisma.jobRun.createMany({ data: [...dups, run(s1 + 2 * MIN, s1 + 4 * MIN)] });
+    // Slot 2: 1001 late duplicates only → missed.
+    const s2 = slot(2).getTime();
+    await prisma.jobRun.createMany({ data: Array.from({ length: 1001 }, () => run(s2 + MIN, s2 + 30 * MIN)) });
+    expect((await monitor(deps().deps)).outcome).toBe("ran");
+    expect(await slotKeys()).toEqual(expectedKeys([slot(2)]));
+    expect((await state()).slotCheckedThrough).toEqual(slot(2));
+  }, 120_000);
+
+  it("B-I36: multi-tick catch-up (2003 slots, misses in each batch): every slot judged exactly once, checkpoint reaches current", async () => {
+    const n = 2 * MAX_SLOTS_PER_RUN + 3;
+    const { slot } = await seed(n, [10, 1500, 2002]);
+    const ckpts: Date[] = [];
+    for (let i = 0; i < 4; i++) {
+      expect((await monitor(noAccept().deps)).outcome).toBe("ran");
+      ckpts.push((await state()).slotCheckedThrough!);
+    }
+    expect(ckpts).toEqual([slot(MAX_SLOTS_PER_RUN), slot(2 * MAX_SLOTS_PER_RUN), slot(n), slot(n)]);
+    expect(await slotKeys()).toEqual(expectedKeys([slot(10), slot(1500), slot(2002)]));
+  }, 180_000);
+
+  it("B-I37: interrupted catch-up (read fault, crash before commit, crash after commit) resumes from the persisted checkpoint; no slot skipped or judged twice", async () => {
+    const n = 2 * MAX_SLOTS_PER_RUN + 3;
+    const { ckpt, slot } = await seed(n, [10, 1500]);
+    // Tick 1: the read fails (D): nothing moves.
+    expect((await monitor(deps({ store: { readJobRuns: () => Promise.reject(new Error("db down")) } }).deps)).outcome).toBe("detectionFailed");
+    expect((await state()).slotCheckedThrough).toEqual(ckpt);
+    // Tick 2: crash inside persist (before commit): nothing moves.
+    await expect(monitor(deps({ store: { persist: () => Promise.reject(new Error("crash before commit")) } }).deps)).rejects.toThrow();
+    expect((await state()).slotCheckedThrough).toEqual(ckpt);
+    // Tick 3: crash right after commit: the first batch is durable.
+    await expect(monitor(deps({ afterPersist: () => Promise.reject(new Error("crash")) }).deps)).rejects.toThrow("crash");
+    expect((await state()).slotCheckedThrough).toEqual(slot(MAX_SLOTS_PER_RUN));
+    // Later ticks resume from there.
+    await monitor(noAccept().deps);
+    await monitor(noAccept().deps);
+    expect((await state()).slotCheckedThrough).toEqual(slot(n));
+    expect(await slotKeys()).toEqual(expectedKeys([slot(10), slot(1500)]));
+  }, 180_000);
+
+  it("B-I39: the SQL slot read matches judgeSlots at every boundary (start S − 2 min in, 1 ms earlier out; finish S + 10 min in, 1 ms later out)", async () => {
+    const { slot } = await seed(4, [1, 2, 3, 4]);
+    const S = (i: number) => slot(i).getTime();
+    await prisma.jobRun.createMany({
+      data: [
+        run(S(1) - 2 * MIN, S(1) + 10 * MIN), // kept
+        run(S(2) - 2 * MIN - 1, S(2)), // missed: started too early
+        run(S(3) + 10 * MIN - 1, S(3) + 10 * MIN), // kept
+        run(S(4) + MIN, S(4) + 10 * MIN + 1), // missed: finished late
+      ],
+    });
+    expect((await monitor(noAccept().deps)).outcome).toBe("ran");
+    expect(await slotKeys()).toEqual(expectedKeys([slot(2), slot(4)]));
+  });
+
+  it("B-I38: current checkpoint, normal traffic: the one new slot is judged; a duplicate and a between-slot manual run change nothing", async () => {
+    const { slot } = await seed(1);
+    const s1 = slot(1).getTime();
+    await prisma.jobRun.createMany({ data: [run(s1 + 2 * MIN, s1 + 5 * MIN), run(s1 - 60 * MIN, s1 - 58 * MIN)] });
+    expect((await monitor(noAccept().deps)).outcome).toBe("ran");
+    expect((await state()).slotCheckedThrough).toEqual(slot(1));
+    expect(await slotKeys()).toEqual([]);
+    expect((await monitor(noAccept().deps)).outcome).toBe("ran"); // nothing due: checkpoint unchanged
+    expect((await state()).slotCheckedThrough).toEqual(slot(1));
   });
 });

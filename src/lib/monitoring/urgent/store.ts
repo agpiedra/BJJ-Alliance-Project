@@ -2,7 +2,7 @@ import { prisma } from "@/lib/prisma";
 import type { JobName } from "@/lib/jobs/job-names";
 import type { FinalizedRun, KeyRow, Reconciled } from "@/lib/monitoring/urgent/keys";
 import type { M2Signal } from "@/lib/monitoring/urgent/plan";
-import type { SlotRun } from "@/lib/monitoring/urgent/slots";
+import { SLOT_DEADLINE_MS, SLOT_EARLY_TOLERANCE_MS, SLOT_INTERVAL_MS, type SlotRun } from "@/lib/monitoring/urgent/slots";
 
 /**
  * The urgent monitor's database access (implementation plan PR-B, steps 2, 4, 5, 7, 9).
@@ -24,8 +24,6 @@ export const LEASE_SECONDS = 125;
 export const RUN_SPACING_SECONDS = 75;
 /** Finalized billing runs turned into keys per monitor run; the rest are taken by the next run (none is ever skipped). */
 export const FINDINGS_BATCH = 500;
-/** More `JobRun` rows than this in the due-slot window is a read failure (D): at most a few runs per slot are expected. */
-export const SLOT_RUNS_CAP = 1000;
 const GENERATION: JobName = "monthly-generation";
 const READ_BOUNDS = { maxWait: 1_000, timeout: 4_000 };
 const WRITE_BOUNDS = { maxWait: 1_000, timeout: 8_000 };
@@ -84,15 +82,15 @@ async function bounded(tx: Parameters<Parameters<Db["$transaction"]>[0]>[0], rea
 }
 
 /**
- * Step 4 (read-only): finalized billing runs NOT yet in the processed ledger (review fix B2), and the runs inside the due-slot
- * window. The ledger, not a time cursor, decides what is new: a run that finished earlier but committed after a newer run was
+ * Step 4 (read-only): finalized billing runs NOT yet in the processed ledger (review fix B2), and, for each due slot, at most
+ * one run that keeps it. The ledger, not a time cursor, decides what is new: a run that finished earlier but committed after a newer run was
  * processed is still unprocessed, so it is read here. No commit-delay bound is assumed. Only runs finished at or after
  * `watchingSince` count (before the monitor's first run, nothing is owed). Ids are selected in SQL (both timestamps compared in
  * the database, no parameter conversion), then read through Prisma.
  */
 export async function readJobRuns(
   db: Db,
-  p: { highWater: Date | null; slotWindow: { from: Date; to: Date } | null },
+  p: { highWater: Date | null; slots: Date[] },
 ): Promise<{ finalized: FinalizedRun[]; slotRuns: SlotRun[] }> {
   return db.$transaction(async (tx) => {
     await bounded(tx, true);
@@ -112,13 +110,25 @@ export async function readJobRuns(
       : [];
     const finalized = rows.map((r) => ({ ...r, finishedAt: r.finishedAt!, late: p.highWater !== null && r.finishedAt!.getTime() < p.highWater.getTime() }));
     let slotRuns: SlotRun[] = [];
-    if (p.slotWindow) {
-      slotRuns = await tx.jobRun.findMany({
-        where: { jobName: GENERATION, startedAt: { gte: p.slotWindow.from, lt: p.slotWindow.to } },
-        select: { startedAt: true, finishedAt: true },
-        take: SLOT_RUNS_CAP + 1,
-      });
-      if (slotRuns.length > SLOT_RUNS_CAP) throw Object.assign(new Error("slot window over cap"), { code: "overflow" });
+    if (p.slots.length > 0) {
+      // One qualifying run per slot at most (the predicate of `judgeSlots`), so the rows are bounded by the slot count
+      // (≤ MAX_SLOTS_PER_RUN) however many retries, duplicates or manual runs a window holds (P1b). Slots are contiguous,
+      // every SLOT_INTERVAL_MS, so the series rebuilds exactly `p.slots`; bounds are passed as whole epoch seconds (UTC).
+      const ids = await tx.$queryRaw<{ id: string }[]>`
+        SELECT r.id FROM generate_series(
+            to_timestamp(${p.slots[0].getTime() / 1000}::double precision) AT TIME ZONE 'UTC',
+            to_timestamp(${p.slots[p.slots.length - 1].getTime() / 1000}::double precision) AT TIME ZONE 'UTC',
+            ${SLOT_INTERVAL_MS} * interval '1 millisecond') AS s(slot)
+        CROSS JOIN LATERAL (
+          SELECT j.id FROM "JobRun" j
+           WHERE j."jobName" = ${GENERATION}
+             AND j."startedAt" >= s.slot - ${SLOT_EARLY_TOLERANCE_MS} * interval '1 millisecond'
+             AND j."startedAt" < s.slot + ${SLOT_DEADLINE_MS} * interval '1 millisecond'
+             AND j."finishedAt" <= s.slot + ${SLOT_DEADLINE_MS} * interval '1 millisecond'
+           LIMIT 1) r`;
+      slotRuns = ids.length
+        ? await tx.jobRun.findMany({ where: { id: { in: ids.map((r) => r.id) } }, select: { startedAt: true, finishedAt: true } })
+        : [];
     }
     return { finalized, slotRuns };
   }, READ_BOUNDS);

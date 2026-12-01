@@ -8,7 +8,7 @@ import { detectGenerationAlertsDetailed, type GenerationAlertDetail } from "@/li
 import { resolveJobSchedule } from "@/lib/jobs/job-health";
 import { requestHealthcheck, urgentMonitorUrl } from "@/lib/jobs/heartbeat";
 import { keysFromRead, reconcile, FAULT_FINDINGS, FAULT_SCHEDULE, type KeyRow } from "@/lib/monitoring/urgent/keys";
-import { checkSchedule, judgeSlots, slotRunWindow, slotsDue, streakOps } from "@/lib/monitoring/urgent/slots";
+import { checkSchedule, judgeSlots, slotsDue, streakOps } from "@/lib/monitoring/urgent/slots";
 import { planM2, type M2Sequence } from "@/lib/monitoring/urgent/plan";
 import { encodeMonitorFault, encodeSummary } from "@/lib/monitoring/urgent/summary";
 import { executeM2, ping, type M2Outcome, type PingResult, type SendDeps } from "@/lib/monitoring/urgent/send";
@@ -105,7 +105,7 @@ export async function runUrgentMonitor(deps: UrgentMonitorDeps): Promise<UrgentM
     try {
       detail = await deps.detect(dbNow);
       if (detail.report.detection !== "ok") throw new DetectionFailed(detail.report.detection);
-      jobRuns = await store.readJobRuns(deps.db, { highWater: state.findingsHighWater, slotWindow: slotRunWindow(slots) });
+      jobRuns = await store.readJobRuns(deps.db, { highWater: state.findingsHighWater, slots });
     } catch (error) {
       // D: the monitor cannot see. No key and no checkpoint changes; M1 /fail.
       const code = error instanceof DetectionFailed ? error.code : safeErrorCode(error);

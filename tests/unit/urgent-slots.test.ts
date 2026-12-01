@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkSchedule, judgeSlots, slotKey, slotRunWindow, slotsDue, streakOps, SLOT_DEADLINE_MS, SLOT_EARLY_TOLERANCE_MS, MAX_SLOTS_PER_RUN } from "../../src/lib/monitoring/urgent/slots";
+import { checkSchedule, judgeSlots, slotKey, slotsDue, streakOps, SLOT_DEADLINE_MS, SLOT_EARLY_TOLERANCE_MS, MAX_SLOTS_PER_RUN } from "../../src/lib/monitoring/urgent/slots";
 
 /** PR-B B-U1–B-U5: billing slots owed, judged and deduplicated. Pure; fixed clocks. */
 const t = (iso: string) => new Date(iso);
@@ -82,8 +82,6 @@ describe("judgeSlots (B-U4)", () => {
     // A run just before the next slot's tolerance counts for neither.
     const between = new Date(next.getTime() - 2 * MIN - 1);
     expect(judgeSlots([S, next], [{ startedAt: between, finishedAt: between }]).filter((j) => j.kept)).toEqual([]);
-    expect(slotRunWindow([S, next])).toEqual({ from: at(-2), to: new Date(next.getTime() + 10 * MIN) });
-    expect(slotRunWindow([])).toBeNull();
   });
   it("duplicate deliveries in one window count once; a run in the next window counts for the next slot only", () => {
     const next = new Date(S.getTime() + 3 * 60 * MIN);
