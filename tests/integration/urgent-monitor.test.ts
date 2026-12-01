@@ -265,12 +265,13 @@ describe("crashes, retries and acceptance (B-I10–B-I16)", () => {
     expect((await state()).leaseId).toBe("other-run"); // release() did not clear a lease this run no longer holds
   });
 
-  it("B-I35 (D3 control): any other acceptance-write error still runs: acceptanceRecorded false, keys pending, M1 pinged", async () => {
+  it("B-I35 (D3 control): any other acceptance-write error still runs: acceptanceRecorded false, keys pending, M1 pinged (with D2: /fail ack=unrecorded, never success)", async () => {
     await setState({ watchingSince: await dbNow() });
     const failing = deps({ detect: withA, store: { recordOutcome: () => Promise.reject(new Error("db down")) } });
     const r = await monitor(failing.deps);
     expect(r).toMatchObject({ outcome: "ran", m2: "accepted", m1: "accepted", acceptanceRecorded: false });
-    expect(failing.hc.m1().map((c) => c.kind)).toEqual(["success"]);
+    expect(failing.hc.m1().map((c) => c.kind)).toEqual(["fail"]); // D2: an unpersisted outcome is a monitor fault
+    expect(r).toMatchObject({ faults: ["ack=unrecorded"] });
     expect((await keys())["A:org-a:2031-11"].firstAcceptedAt).toBeNull();
   });
 
