@@ -721,5 +721,78 @@ describe("P1b: slot catch-up is bounded by slots, not by JobRun rows (B-I34–B-
     expect(await slotKeys()).toEqual([]);
     expect((await monitor(noAccept().deps)).outcome).toBe("ran"); // nothing due: checkpoint unchanged
     expect((await state()).slotCheckedThrough).toEqual(slot(1));
+
+describe("P3: malformed stored findings never wedge the monitor", () => {
+  const cleanFindings = (runErrors: { global: number; organizations: string[] } = NO_ERRORS) => buildUrgentFindings({ runErrors, alerts: okReport() });
+  const atRiskEntry = (over: object = {}) => ({ ...A, onsetNotBefore: "2031-11-01T21:00:00.000Z", evidenceAt: "2031-11-01T21:00:00.000Z", ...over });
+  const withA = (m: object) => ({ ...cleanFindings(), newMonthAtRisk: [atRiskEntry(m)] });
+  const missingEvidenceAt: Record<string, unknown> = atRiskEntry();
+  delete missingEvidenceAt.evidenceAt;
+  // Each value fails the v1 contract. Before the fix, "bad date string", "out-of-range ISO year" and the three null/non-list
+  // cases threw inside the persist transaction on every run (the wedge); the others were silently ingested with guessed values.
+  const MALFORMED: [string, object][] = [
+    ["bad date string", withA({ onsetNotBefore: "not-a-date" })],
+    ["out-of-range ISO year", withA({ evidenceAt: "-100000-01-01T00:00:00.000Z" })],
+    ["non-ISO date string", withA({ onsetNotBefore: "2031-11-01" })],
+    ["number instead of ISO string", withA({ evidenceAt: 1_951_340_400_000 })],
+    ["missing required field", { ...cleanFindings(), newMonthAtRisk: [missingEvidenceAt] }],
+    ["null where an object is required", { ...cleanFindings(), runErrors: null }],
+    ["null list entry", { ...cleanFindings(), newMonthAtRisk: [null] }],
+    ["null where a list is required", { ...cleanFindings(), runErrors: { global: 0, organizations: null } }],
+    ["non-list where a list is required", { ...cleanFindings(), conditionC: { activatedWithoutProgress: 5, progressWithoutActivation: [] } }],
+  ];
+
+  for (const [kind, bad] of MALFORMED) {
+    it(`P3-1 (${kind}): a valid and a malformed run in one batch: the valid one is applied, the malformed one is a fault, slots and ledger advance`, async () => {
+      const now = await dbNow();
+      const due = lastDueSlot(now);
+      await setState({ watchingSince: new Date(due.getTime() - 2 * H3), slotCheckedThrough: new Date(due.getTime() - H3) });
+      const valid = await billingRun(new Date(now.getTime() - 30 * MIN), new Date(now.getTime() - 27 * MIN), cleanFindings({ global: 0, organizations: ["org-v"] }));
+      const malformed = await billingRun(new Date(now.getTime() - 20 * MIN), new Date(now.getTime() - 17 * MIN), bad);
+      const d = deps();
+      const r = await monitor(d.deps);
+      expect(r).toMatchObject({ outcome: "ran", sequence: "rearmFail", faults: ["findings=unavailable"] });
+      const k = await keys();
+      expect(k["RUNERR:org-v"]).toMatchObject({ clearedAt: null, firstAcceptedAt: expect.any(Date) }); // the valid run's findings
+      expect(k["FAULT:findings"]).toMatchObject({ clearedAt: null, firstAcceptedAt: expect.any(Date), onsetNotBefore: malformed.startedAt, evidenceAt: malformed.finishedAt });
+      expect(k["A:org-a:2031-11"]).toBeUndefined(); // nothing from the malformed record is ingested
+      const s = await state();
+      expect(s.slotCheckedThrough).toEqual(due); // the slot judgement kept flowing (kept or missed depends on the wall clock)
+      expect(s.findingsHighWater).toEqual(malformed.finishedAt);
+      expect((await prisma.monitorProcessedRun.findMany()).map((p) => p.jobRunId).sort()).toEqual([valid.id, malformed.id].sort());
+      expect(d.hc.m1()).toEqual([expect.objectContaining({ kind: "fail", body: expect.stringContaining("findings=unavailable") })]);
+      expect(d.hc.calls.find((c) => c.check === "M2" && c.kind === "fail")?.body).toMatch(/F=1/);
+    });
+  }
+
+  it("P3-2: malformed then valid in one batch: the fault occurrence is still alerted, then cleared by the later valid run", async () => {
+    const now = await dbNow();
+    await setState({ watchingSince: new Date(now.getTime() - 2 * H3), slotCheckedThrough: lastDueSlot(now) });
+    await billingRun(new Date(now.getTime() - 30 * MIN), new Date(now.getTime() - 27 * MIN), MALFORMED[0][1]);
+    await billingRun(new Date(now.getTime() - 20 * MIN), new Date(now.getTime() - 17 * MIN), cleanFindings());
+    const d = deps();
+    expect(await monitor(d.deps)).toMatchObject({ outcome: "ran", sequence: "rearmFail", faults: [] });
+    expect((await keys())["FAULT:findings"]).toMatchObject({ clearedAt: expect.any(Date), firstAcceptedAt: expect.any(Date) });
+    expect(d.hc.calls.find((c) => c.check === "M2" && c.kind === "fail")?.body).toMatch(/F=1/);
+    expect(await processed()).toBe(2);
+  });
+
+  it("P3-3: recovery: the monitor keeps running, the fault stays open (M1 and M2) until a later valid run clears it; the record is never re-read", async () => {
+    const now = await dbNow();
+    await setState({ watchingSince: new Date(now.getTime() - 2 * H3), slotCheckedThrough: lastDueSlot(now) });
+    await billingRun(new Date(now.getTime() - 30 * MIN), new Date(now.getTime() - 27 * MIN), MALFORMED[0][1]);
+    expect(await monitor(deps().deps)).toMatchObject({ outcome: "ran", sequence: "rearmFail", faults: ["findings=unavailable"] });
+    const second = deps();
+    expect(await monitor(second.deps)).toMatchObject({ outcome: "ran", sequence: "rearmFail", counts: { repeat: 1 }, faults: ["findings=unavailable"] });
+    expect(second.hc.m1()[0]).toMatchObject({ kind: "fail" });
+    expect((await keys())["FAULT:findings"]).toMatchObject({ clearedAt: null, repeatAcceptedAt: expect.any(Date) });
+    expect(await processed()).toBe(1);
+    // A later valid on-time billing run clears the fault; the cleared, repeat-accepted occurrence is deleted; M1 is green again.
+    await billingRun(new Date(now.getTime() - 10 * MIN), new Date(now.getTime() - 7 * MIN), cleanFindings());
+    const third = deps();
+    expect(await monitor(third.deps)).toMatchObject({ outcome: "ran", sequence: "success", faults: [] });
+    expect(third.hc.m1()[0]).toMatchObject({ kind: "success" });
+    expect(await occurrences("FAULT:findings")).toEqual([]);
+    expect(await processed()).toBe(2);
   });
 });

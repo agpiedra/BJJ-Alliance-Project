@@ -8,7 +8,7 @@ import {
   type GenerationAlertDetail,
   type GenerationAlertReport,
 } from "@/lib/dues/monthly-generation-alerts";
-import { buildUrgentFindings, unavailableFindings, type UrgentFindingsInput } from "@/lib/dues/urgent-findings";
+import { buildUrgentFindings, unavailableFindings, validFindings, type UrgentFindingsInput } from "@/lib/dues/urgent-findings";
 import { safeErrorCode } from "@/lib/auth/password-reset-log";
 import type { Prisma } from "@/generated/prisma/client";
 import {
@@ -221,11 +221,16 @@ export interface MonthlyGenerationRouteTestOverrides {
 /**
  * Builds the durable findings without ever throwing: a builder failure is logged with a safe code only and stored as the
  * explicit `unavailable` marker, never as NULL and never as a clean result, and it never changes the run's own outcome
- * (urgent monitor PR-A; PR-B treats the marker, and an unexpected NULL, as a monitoring fault).
+ * (urgent monitor PR-A; PR-B treats the marker, and an unexpected NULL, as a monitoring fault). P3: output that fails the v1
+ * contract (`validFindings`, e.g. a malformed date) is stored as the same marker with code `invalidFindings`: the finalize
+ * update still commits, and the monitor raises FAULT:findings instead of ingesting a value Prisma would reject.
  */
 function safeFindings(build: typeof buildUrgentFindings, input: UrgentFindingsInput): Prisma.InputJsonValue {
   try {
-    return build(input) as unknown as Prisma.InputJsonValue;
+    const built = build(input);
+    if (validFindings(built)) return built as unknown as Prisma.InputJsonValue;
+    console.error("[cron:monthly-generation] urgent findings unavailable", { error: "invalidFindings" });
+    return unavailableFindings("invalidFindings") as unknown as Prisma.InputJsonValue;
   } catch (error) {
     const code = safeErrorCode(error);
     console.error("[cron:monthly-generation] urgent findings unavailable", { error: code });

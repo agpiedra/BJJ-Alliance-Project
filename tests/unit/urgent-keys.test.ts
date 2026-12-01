@@ -59,6 +59,55 @@ describe("validFindings: only v1 findings are evidence", () => {
   });
 });
 
+describe("P3: malformed stored findings", () => {
+  const now = t("2031-11-02T05:07:00Z");
+  const withA = (m: object) => ({ ...clean(), newMonthAtRisk: [{ ...A, onsetNotBefore: WARNING, evidenceAt: WARNING, ...m }] });
+  const MALFORMED: unknown[] = [
+    withA({ onsetNotBefore: "not-a-date" }),
+    withA({ evidenceAt: "2031-11-01" }), // parseable, not the stored ISO form
+    withA({ evidenceAt: "2031-02-30T00:00:00.000Z" }), // ISO-shaped, not a real instant
+    withA({ evidenceAt: "-100000-01-01T00:00:00.000Z" }), // valid in JS, out of range for Postgres
+    withA({ onsetNotBefore: Date.parse(WARNING) }), // a number
+    withA({ evidenceAt: undefined }), // missing
+    withA({ year: "2031" }),
+    { ...clean(), newMonthAtRisk: [null] },
+    { ...clean(), runErrors: null },
+    { ...clean(), runErrors: { global: Number.NaN, organizations: [] } },
+    { ...clean(), runErrors: { global: 0, organizations: null } },
+    { ...clean(), runErrors: { global: 0, organizations: [7] } },
+    { ...clean(), conditionC: { activatedWithoutProgress: 5, progressWithoutActivation: [] } },
+    { ...clean(), conditionC: undefined },
+    { ...clean(), detection: null },
+    { ...clean(), thrown: "yes" },
+  ];
+
+  it("every malformed kind is rejected by the validator; builder output is accepted and returned unchanged", () => {
+    for (const bad of MALFORMED) expect(validFindings(bad)).toBeNull();
+    const good = findingWithA("2031-11-02T03:05:00.000Z");
+    expect(validFindings(good)).toBe(good);
+    expect(validFindings(withA({ onsetNotBefore: null, evidenceAt: null }))).not.toBeNull(); // null bounds are allowed (test seams)
+    expect(validFindings(buildUrgentFindings({ runErrors: { global: 1, organizations: [] }, thrown: true }))).not.toBeNull();
+  });
+
+  it("valid dates are unchanged: the A key carries exactly the stored instants", () => {
+    const r = byKey(reconcile([], obs({ dbNow: now, runs: [run(findingWithA("2031-11-02T03:05:00.000Z"))] })).rows);
+    expect(r["A:org-a:2031-11"]).toMatchObject({ onsetNotBefore: t(WARNING), evidenceAt: t("2031-11-02T03:05:00.000Z") });
+  });
+
+  it("reconcile never throws on a malformed record and ingests none of it: FAULT:findings only; nothing raised or cleared from it", () => {
+    for (const bad of MALFORMED) {
+      const failedDetection = buildUrgentFindings({ runErrors: { global: 0, organizations: ["org-x"] }, alerts: { ...okReport(), detection: "timeout", conditionC: null, workload: null } });
+      const before = reconcile([], obs({ dbNow: now, runs: [run(failedDetection)] })).rows;
+      // The malformed value claims detection ok and no errors: ingested partially, it would CLEAR RUNDET and RUNERR:org-x.
+      const after = byKey(reconcile(before, obs({ dbNow: now, runs: [run(bad, "2031-11-02T03:00:00Z", "2031-11-02T03:04:00Z")] })).rows);
+      expect(Object.keys(after).sort()).toEqual(["FAULT:findings", "RUNDET", "RUNERR:org-x"]);
+      expect(after["RUNDET"].clearedAt).toBeNull();
+      expect(after["RUNERR:org-x"].clearedAt).toBeNull();
+      expect(after["FAULT:findings"]).toMatchObject({ category: "FAULT", clearedAt: null, onsetNotBefore: t("2031-11-02T03:00:00Z"), evidenceAt: t("2031-11-02T03:04:00Z") });
+    }
+  });
+});
+
 describe("reconcile: billing findings (B-U7) and clearing rules (B-U8)", () => {
   const now = t("2031-11-02T05:07:00Z");
 
