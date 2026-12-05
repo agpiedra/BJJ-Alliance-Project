@@ -1,8 +1,8 @@
 # D2 — M2 delivery failure: same-run reporting on M1
 
-Status: policy approved by the owner (2026-11-30) **for local implementation only**. Implemented on branch
-`fix/urgent-m2-delivery-visibility` (based on the deployed 1c5769c, which is unchanged). Not pushed, merged, deployed or
-covered by drill X3.
+Status: policy approved by the owner (2026-11-30, same-run reporting). Implemented in `cdb86f8` and integrated with D3,
+P1b and P3 on `fix/urgent-monitor-d2-d3-p1b-p3` (based on the deployed 1c5769c). Merge and deployment each need separate
+owner approval. Not covered by drill X3.
 
 ## 1. Terms
 
@@ -82,3 +82,11 @@ deliver, fail again is two Down emails (and Up emails between them). There is no
 
 None. X3 runs the deployed 1c5769c with M2 working; it exercises no M2 failure path and must not be cited as covering
 one. If this ships before a later drill, that drill's M1 expectations change (M1 Down while M2 is failing).
+
+## 9. Merge interaction with D3 (must be carried)
+
+D3 (`fix/urgent-lease-lost-acceptance`, 6b4ae43) adds B-I35 to `tests/integration/urgent-monitor.test.ts`, which pins the
+1c5769c behaviour: a generic acceptance-write failure gives M1 **success**. Under D2 that run gives M1 `/fail`
+`ack=unrecorded`. Whichever branch lands second must change B-I35 to expect `["fail"]` and `faults: ["ack=unrecorded"]`,
+as done on the disposable branch `local/integration-d2-d3` (06d54eb, 59/59 with the P1–P3 probes). Neither branch may
+be merged alone without accounting for this; with D3 present, a lost lease gives `leaseLost` and no M1 (B-I34).
