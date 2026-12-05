@@ -6,6 +6,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { getTestPrismaClient } from "../helpers/test-db";
 import { makeAccountingOrg } from "../helpers/accounting-org";
 import enMessages from "../../messages/en.json";
+import { addMonths } from "../../src/lib/dues/calendar";
+import { currentMonthIn } from "../../src/lib/dues/config-input";
 
 /**
  * Stage 8d-2 correction: an assignment that clears check 4 moves its student from the default assignment list to "the other
@@ -46,7 +48,12 @@ const { ReadinessClientRoot } = await import("../../src/app/[locale]/(staff)/pay
 const prisma = getTestPrismaClient();
 type Fixture = Awaited<ReturnType<typeof makeAccountingOrg>>;
 const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
-const S = { year: 2026, month: 12 };
+// S must stay a future start month whatever today is (a fixed December 2026 expired on 2026-12-01). Derived with the app's
+// own calendar rules: the current month in the branch timezone (Academy.timezone's schema default, which makeAccountingOrg
+// leaves unset; asserted in beforeAll), plus two, so S − 1 (typed below) is also not a past month, across year ends too.
+const ZONE = "America/Costa_Rica";
+const S = addMonths(currentMonthIn(ZONE), 2);
+const TYPED = addMonths(S, -1); // the typed effective month: not the default S
 const OUT = enMessages.payments.readiness.forms.outcome;
 const AS = enMessages.payments.readiness.forms.assignment;
 const LOST = () => Promise.reject(new TypeError("Failed to fetch"));
@@ -103,18 +110,20 @@ function reachable(el: HTMLElement) {
   return true;
 }
 
-/** Opens the row's "Assign a plan" form and types: effective November (not the default December) and the plan. */
+/** Opens the row's "Assign a plan" form and types: effective TYPED = S − 1 (not the default S) and the plan. */
 function typeAssignment(row: HTMLElement) {
   const form = [...row.querySelectorAll("form")].find((f) => f.querySelector("select[name=effectiveMonth]"))!;
   (form.closest("details") as HTMLDetailsElement).open = true;
-  fireEvent.change(form.querySelector("select[name=effectiveMonth]")!, { target: { value: "11" } });
+  fireEvent.change(form.querySelector("[name=effectiveYear]")!, { target: { value: String(TYPED.year) } }); // differs from S's year only when S is January
+  fireEvent.change(form.querySelector("select[name=effectiveMonth]")!, { target: { value: String(TYPED.month) } });
   fireEvent.click(form.querySelector(`input[name=planId][value="${plan.id}"]`)!);
   return form;
 }
 
 function assertTyped(form: HTMLFormElement) {
   expect((form.closest("details") as HTMLDetailsElement).open).toBe(true);
-  expect((form.querySelector("select[name=effectiveMonth]") as HTMLSelectElement).value).toBe("11");
+  expect((form.querySelector("[name=effectiveYear]") as HTMLInputElement).value).toBe(String(TYPED.year));
+  expect((form.querySelector("select[name=effectiveMonth]") as HTMLSelectElement).value).toBe(String(TYPED.month));
   expect((form.querySelector(`input[name=planId][value="${plan.id}"]`) as HTMLInputElement).checked).toBe(true);
 }
 
@@ -139,6 +148,7 @@ async function reloadWith(rerender: (ui: React.ReactElement) => void, row: HTMLE
 
 beforeAll(async () => {
   a = await makeAccountingOrg("CUMULATIVE", "transition");
+  expect(a.academy.timezone).toBe(ZONE); // S above is derived in this zone
   plan = await prisma.paymentPlan.create({ data: { organizationId: a.org.id, academyId: a.academy.id, name: `Monthly ${suffix}` } });
   await prisma.paymentPlanTerms.create({
     data: { organizationId: a.org.id, planId: plan.id, effectiveYear: 2024, effectiveMonth: 1, priceAmount: "100.00", currency: "CRC", monthsCovered: 1, createdById: a.admin.id },
@@ -218,7 +228,7 @@ describe("BeforeStart: an assignment that clears check 4 keeps its row mounted a
 
     asOwner(secondOwner.id);
     const other = new FormData();
-    for (const [k, v] of Object.entries({ studentId: x, effectiveYear: "2026", effectiveMonth: "12", planId: plan.id })) other.set(k, v);
+    for (const [k, v] of Object.entries({ studentId: x, effectiveYear: String(S.year), effectiveMonth: String(S.month), planId: plan.id })) other.set(k, v);
     expect(await real.assignPlan(a.org.id, {}, other)).toEqual({ ok: true });
 
     await reloadWith(rerender, row, OUT.reload);
@@ -228,7 +238,7 @@ describe("BeforeStart: an assignment that clears check 4 keeps its row mounted a
     assertTyped(form);
     expect(reachable(within(row).getByRole("button", { name: OUT.checked }))).toBe(true);
     expect(ui.calls).toEqual(["assignPlan"]);
-    expect(await prisma.studentPlanAssignment.findMany({ where: { studentId: x }, select: { effectiveMonth: true } })).toEqual([{ effectiveMonth: 12 }]);
+    expect(await prisma.studentPlanAssignment.findMany({ where: { studentId: x }, select: { effectiveMonth: true } })).toEqual([{ effectiveMonth: S.month }]);
   });
 
   it("a normal successful assignment: the row stays mounted and its saved message visible; a fresh load filters it", async () => {
@@ -239,7 +249,7 @@ describe("BeforeStart: an assignment that clears check 4 keeps its row mounted a
     const form = typeAssignment(row);
     await act(async () => fireEvent.submit(form));
     await waitFor(() => expect(router.refresh).toHaveBeenCalledTimes(1));
-    expect((form.querySelector("select[name=effectiveMonth]") as HTMLSelectElement).value).toBe("12"); // reset only on explicit success
+    expect((form.querySelector("select[name=effectiveMonth]") as HTMLSelectElement).value).toBe(String(S.month)); // reset only on explicit success
 
     const next = await view(); // the refresh arrives
     await act(async () => rerender(next));

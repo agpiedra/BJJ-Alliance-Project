@@ -7,6 +7,8 @@ import { getTestPrismaClient } from "../helpers/test-db";
 import { makeAccountingOrg } from "../helpers/accounting-org";
 import type { TenantContext } from "../../src/lib/tenant/types";
 import enMessages from "../../messages/en.json";
+import { addMonths } from "../../src/lib/dues/calendar";
+import { currentMonthIn } from "../../src/lib/dues/config-input";
 
 /**
  * Stage 8d-2 (docs/dues/STAGE-8D2-IMPLEMENTATION-PLAN.md §7.2): the readiness screen's forms against the REAL actions and the REAL
@@ -45,7 +47,12 @@ const { ReadinessClientRoot } = await import("../../src/app/[locale]/(staff)/pay
 const prisma = getTestPrismaClient();
 type Fixture = Awaited<ReturnType<typeof makeAccountingOrg>>;
 const suffix = `${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
-const S = { year: 2026, month: 12 };
+// S must stay a future start month whatever today is (a fixed December 2026 expired on 2026-12-01). Derived with the app's
+// own calendar rules: the current month in the branch timezone (Academy.timezone's schema default, which makeAccountingOrg
+// leaves unset; asserted in beforeAll), plus two, so S and S − 1 are future months across year ends too.
+const ZONE = "America/Costa_Rica";
+const S = addMonths(currentMonthIn(ZONE), 2);
+const BEFORE_S = addMonths(S, -1);
 
 let a: Fixture;
 let b: Fixture;
@@ -130,6 +137,7 @@ async function counts(fx: Fixture) {
 beforeAll(async () => {
   a = await makeAccountingOrg("CUMULATIVE", "forms-a");
   b = await makeAccountingOrg("CUMULATIVE", "forms-b");
+  expect([a.academy.timezone, b.academy.timezone]).toEqual([ZONE, ZONE]); // S above is derived in this zone
   planA = await prisma.paymentPlan.create({ data: { organizationId: a.org.id, academyId: a.academy.id, name: `Monthly ${suffix}` } });
   await prisma.paymentPlanTerms.create({
     data: { organizationId: a.org.id, planId: planA.id, effectiveYear: 2024, effectiveMonth: 1, priceAmount: "25000.50", currency: "CRC", monthsCovered: 1, createdById: a.admin.id },
@@ -193,11 +201,11 @@ describe("the screen's ids, revisions and bindings drive the real actions unchan
     forms = await renderedForms(a);
     const student = forms.screen.students.find((s) => s.id === x)!;
     owner(a);
-    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: x, candidateYear: "2026", candidateMonth: "12", binding: student.openingBinding, declaration: "itemsAsShown" }))).toEqual({ ok: true });
+    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: x, candidateYear: String(S.year), candidateMonth: String(S.month), binding: student.openingBinding, declaration: "itemsAsShown" }))).toEqual({ ok: true });
     const promoStudent = forms.screen.students.find((s) => s.id === promo)!;
     expect(promoStudent.pricingBinding).toMatch(/^[0-9a-f]{64}$/);
     owner(a);
-    expect(await opening.acknowledgePricing(a.org.id, {}, fd({ studentId: promo, candidateYear: "2026", candidateMonth: "12", binding: promoStudent.pricingBinding! }))).toEqual({ ok: true });
+    expect(await opening.acknowledgePricing(a.org.id, {}, fd({ studentId: promo, candidateYear: String(S.year), candidateMonth: String(S.month), binding: promoStudent.pricingBinding! }))).toEqual({ ok: true });
     // Only monthly plans are offered (the package plan is not), with exact terms for S.
     expect(forms.screen.branches[0].plans.map((p) => p.id)).toEqual([planA.id]);
     expect(forms.html).toContain("₡ 25,000.50");
@@ -230,11 +238,11 @@ describe("the screen's ids, revisions and bindings drive the real actions unchan
     expect(screen.activeDrafts.some((d) => d.studentId === y)).toBe(false); // the draft is invisible to this snapshot
     const before = await counts(a);
     owner(a);
-    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: y, candidateYear: "2026", candidateMonth: "12", binding, declaration: "noOpeningDebt" }))).toEqual({ error: "stale" });
+    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: y, candidateYear: String(S.year), candidateMonth: String(S.month), binding, declaration: "noOpeningDebt" }))).toEqual({ error: "stale" });
     expect(await counts(a)).toEqual(before);
     const fresh = (await screenFor(a)).students.find((s) => s.id === y)!.openingBinding;
     owner(a);
-    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: y, candidateYear: "2026", candidateMonth: "12", binding: fresh, declaration: "itemsAsShown" }))).toEqual({ ok: true });
+    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: y, candidateYear: String(S.year), candidateMonth: String(S.month), binding: fresh, declaration: "itemsAsShown" }))).toEqual({ ok: true });
   });
 });
 
@@ -267,7 +275,7 @@ describe("tampered references and bindings write nothing", () => {
 
     const before = { a: await counts(a), b: await counts(b) };
     owner(a);
-    const review = (fields: Record<string, string>) => opening.recordOpeningReview(a.org.id, {}, fd({ studentId: z, candidateYear: "2026", candidateMonth: "12", binding: zBinding, declaration: "itemsAsShown", ...fields }));
+    const review = (fields: Record<string, string>) => opening.recordOpeningReview(a.org.id, {}, fd({ studentId: z, candidateYear: String(S.year), candidateMonth: String(S.month), binding: zBinding, declaration: "itemsAsShown", ...fields }));
     expect(await opening.createOpeningDraft(a.org.id, {}, fd({ studentId: bStudent, ...draftFields(2025, 2, "1.00") }))).toEqual({ error: "notFound" });
     expect(await opening.replaceOpeningDraft(a.org.id, {}, fd({ draftId: bDraft, ...draftFields(2025, 2, "1.00") }))).toEqual({ error: "notFound" });
     expect(await opening.withdrawOpeningDraft(a.org.id, {}, fd({ draftId: bDraft, reason: "x" }))).toEqual({ error: "notFound" });
@@ -282,9 +290,9 @@ describe("tampered references and bindings write nothing", () => {
     const flipped = (zBinding[0] === "0" ? "1" : "0") + zBinding.slice(1);
     expect(await review({ binding: flipped })).toEqual({ error: "stale" });
     expect(await review({ binding: "not-a-binding" })).toMatchObject({ error: "invalid", fieldErrors: { binding: ["invalid"] } });
-    expect(await review({ candidateMonth: "11" })).toEqual({ error: "stale" }); // S is inside the binding
+    expect(await review({ candidateYear: String(BEFORE_S.year), candidateMonth: String(BEFORE_S.month) })).toEqual({ error: "stale" }); // S is inside the binding
     expect(await review({ declaration: "noOpeningDebt" })).toEqual({ error: "invalid", fieldErrors: { declaration: ["mismatch"] } });
-    expect(await opening.acknowledgePricing(a.org.id, {}, fd({ studentId: z, candidateYear: "2026", candidateMonth: "12", binding: zBinding }))).toEqual({ error: "stale" }); // a review binding is not a pricing binding
+    expect(await opening.acknowledgePricing(a.org.id, {}, fd({ studentId: z, candidateYear: String(S.year), candidateMonth: String(S.month), binding: zBinding }))).toEqual({ error: "stale" }); // a review binding is not a pricing binding
     expect({ a: await counts(a), b: await counts(b) }).toEqual(before);
     // Withdrawn here only so later tests in this organization start without it.
     expect(await opening.withdrawOpeningDraft(a.org.id, {}, fd({ draftId: zDraft, reason: "test cleanup" }))).toEqual({ ok: true });
@@ -306,16 +314,16 @@ describe("stale tabs: a page loaded before another tab's change is refused, neve
     owner(a);
     expect(await opening.replaceOpeningDraft(a.org.id, {}, fd({ draftId: tabADraft.id, ...draftFields(2025, 7, "71.00") }))).toEqual({ ok: true });
     expect(await opening.createOpeningDraft(a.org.id, {}, fd({ studentId: t, ...draftFields(2025, 8, "80.00") }))).toEqual({ ok: true });
-    expect(await assignPlan(a.org.id, {}, fd({ studentId: t, effectiveYear: "2026", effectiveMonth: "12", planId: planA.id }))).toEqual({ ok: true });
+    expect(await assignPlan(a.org.id, {}, fd({ studentId: t, effectiveYear: String(S.year), effectiveMonth: String(S.month), planId: planA.id }))).toEqual({ ok: true });
     expect(await correctAssignment(a.org.id, {}, fd({ assignmentId: tabAFuture.id, expectedRevision: tabAFuture.revision, planId: "" }))).toEqual({ ok: true });
 
     const before = await counts(a);
     owner(a);
-    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: t, candidateYear: "2026", candidateMonth: "12", binding: tabAStudent.openingBinding, declaration: "itemsAsShown" }))).toEqual({ error: "stale" });
+    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: t, candidateYear: String(S.year), candidateMonth: String(S.month), binding: tabAStudent.openingBinding, declaration: "itemsAsShown" }))).toEqual({ error: "stale" });
     expect(await opening.replaceOpeningDraft(a.org.id, {}, fd({ draftId: tabADraft.id, ...draftFields(2025, 7, "72.00") }))).toEqual({ error: "stale" });
     expect(await opening.withdrawOpeningDraft(a.org.id, {}, fd({ draftId: tabADraft.id, reason: "from tab A" }))).toEqual({ error: "stale" });
     expect(await opening.createOpeningDraft(a.org.id, {}, fd({ studentId: t, ...draftFields(2025, 8, "81.00") }))).toEqual({ error: "monthHasDraft" });
-    expect(await assignPlan(a.org.id, {}, fd({ studentId: t, effectiveYear: "2026", effectiveMonth: "12", planId: planA.id }))).toEqual({ error: "monthAssigned" });
+    expect(await assignPlan(a.org.id, {}, fd({ studentId: t, effectiveYear: String(S.year), effectiveMonth: String(S.month), planId: planA.id }))).toEqual({ error: "monthAssigned" });
     expect(await correctAssignment(a.org.id, {}, fd({ assignmentId: tabAFuture.id, expectedRevision: tabAFuture.revision, planId: planA.id }))).toEqual({ error: "stale" });
     expect(await counts(a)).toEqual(before);
   });
@@ -331,7 +339,7 @@ describe("stale tabs: a page loaded before another tab's change is refused, neve
       data: { organizationId: a.org.id, planId: planA.id, effectiveYear: 2027, effectiveMonth: 6, priceAmount: "26000.00", currency: "CRC", monthsCovered: 1, createdById: a.admin.id },
     });
     owner(a);
-    expect(await opening.acknowledgePricing(a.org.id, {}, fd({ studentId: p, candidateYear: "2026", candidateMonth: "12", binding }))).toEqual({ error: "stale" });
+    expect(await opening.acknowledgePricing(a.org.id, {}, fd({ studentId: p, candidateYear: String(S.year), candidateMonth: String(S.month), binding }))).toEqual({ error: "stale" });
   });
 });
 
@@ -367,7 +375,7 @@ describe("duplicate submissions (plan §4.5)", () => {
     expect(await correctAssignment(a.org.id, {}, correct)).toEqual({ ok: true }); // same planId, same revision: harmless
 
     const binding = (await screenFor(a)).students.find((s) => s.id === d)!.openingBinding;
-    const reviewForm = fd({ studentId: d, candidateYear: "2026", candidateMonth: "12", binding, declaration: "noOpeningDebt" });
+    const reviewForm = fd({ studentId: d, candidateYear: String(S.year), candidateMonth: String(S.month), binding, declaration: "noOpeningDebt" });
     owner(a);
     expect(await opening.recordOpeningReview(a.org.id, {}, reviewForm)).toEqual({ ok: true });
     const others = await counts(a);
@@ -415,7 +423,7 @@ describe("authorization of the screen's actions", () => {
     const before = await counts(a);
     asDirector();
     expect(await opening.createOpeningDraft(a.org.id, {}, fd({ studentId: v, ...draftFields(2025, 1, "1.00") }))).toEqual({ error: "notFound" });
-    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: v, candidateYear: "2026", candidateMonth: "12", binding: "a".repeat(64), declaration: "noOpeningDebt" }))).toEqual({ error: "notFound" });
+    expect(await opening.recordOpeningReview(a.org.id, {}, fd({ studentId: v, candidateYear: String(S.year), candidateMonth: String(S.month), binding: "a".repeat(64), declaration: "noOpeningDebt" }))).toEqual({ error: "notFound" });
     await expect(runStatusHistoryBaseline(a.org.id, {}, new FormData())).rejects.toThrow("FORBIDDEN");
     await expect(assignPlan(a.org.id, {}, fd({ studentId: v, effectiveYear: "2027", effectiveMonth: "1", planId: planA.id }))).rejects.toThrow("FORBIDDEN");
     await expect(correctAssignment(a.org.id, {}, fd({ assignmentId: "x", expectedRevision: "x", planId: "" }))).rejects.toThrow("FORBIDDEN");
