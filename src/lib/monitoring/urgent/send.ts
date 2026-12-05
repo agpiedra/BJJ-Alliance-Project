@@ -54,6 +54,8 @@ export interface M2Outcome {
   failAccepted: boolean;
   result: PingResult;
   requests: number;
+  /** `rearmFail` only: the success ping failed, so the `/fail` was never sent (`result` is the success ping's). */
+  rearmFailed?: true;
 }
 
 export async function executeM2(sequence: M2Sequence, url: string | undefined, body: string, deps: SendDeps): Promise<M2Outcome> {
@@ -72,7 +74,7 @@ export async function executeM2(sequence: M2Sequence, url: string | undefined, b
   if (sequence === "rearmFail") {
     const s = await ping(url, "success", undefined, deps);
     requests += s.requests;
-    if (s.result !== "accepted") return { signal: "unknown", failAccepted: false, result: s.result, requests };
+    if (s.result !== "accepted") return { signal: "unknown", failAccepted: false, result: s.result, requests, rearmFailed: true };
   }
   const f = await ping(url, "fail", body, deps);
   requests += f.requests;

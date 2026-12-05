@@ -255,6 +255,28 @@ describe("JobRun.urgentFindings: written by the monthly-generation route in the 
       expect(text).not.toMatch(/secret-text-9917|secret-code-9917|exploded/);
     });
 
+    it("P3 write boundary: builder output that fails the v1 contract (malformed date) is stored as the marker, code invalidFindings; the run finalizes normally", async () => {
+      const report = emptyReport({ visits: [errorVisit("org-1")] });
+      stubEnvAndFetch();
+      const real = await (await handleMonthlyGenerationRequest(mg(), performance.now(), { run: async () => report })).json();
+      const realRun = await latest("monthly-generation");
+      await prisma.jobRun.deleteMany({ where: { jobName: "monthly-generation" } });
+      const malformed = () => ({ ...CLEAN_FINDINGS, newMonthAtRisk: [{ organizationId: "org-a", year: 2031, month: 11, onsetNotBefore: "not-a-date", evidenceAt: null }] }) as never;
+      const captured = captureConsole();
+      let body: Record<string, unknown>;
+      try {
+        body = await (await handleMonthlyGenerationRequest(mg(), performance.now(), { run: async () => report, buildFindings: malformed })).json();
+      } finally {
+        captured.restore();
+      }
+      const run = await latest("monthly-generation");
+      expect(body).toEqual(real);
+      expect(run).toMatchObject({ status: realRun!.status, finishedAt: expect.any(Date), errorSummary: realRun!.errorSummary });
+      expect(run!.urgentFindings).toEqual({ v: 1, unavailable: "builderFailed", code: "invalidFindings" });
+      expect(captured.logged.join("\n")).toContain("urgent findings unavailable");
+      expect(realRun!.urgentFindings).toMatchObject({ v: 1, detection: "ok", runErrors: { global: 0, organizations: ["org-1"] } }); // valid output stored as built
+    });
+
     it("a throwing job whose findings builder also fails: still FAILED with the real error; findings = the unavailable marker", async () => {
       stubEnvAndFetch();
       const captured = captureConsole();

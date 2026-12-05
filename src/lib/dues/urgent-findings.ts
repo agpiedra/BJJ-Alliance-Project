@@ -60,6 +60,38 @@ export function unavailableFindings(code: string): UrgentFindingsUnavailableV1 {
   return { v: 1, unavailable: "builderFailed", code };
 }
 
+/** Exactly what `toISOString` writes for years 0000–9999 (all storable by Postgres): the only date form findings carry. */
+const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const isIsoOrNull = (x: unknown) => x === null || (typeof x === "string" && ISO_INSTANT.test(x) && !Number.isNaN(Date.parse(x)) && new Date(x).toISOString() === x);
+const isObject = (x: unknown): x is Record<string, unknown> => typeof x === "object" && x !== null && !Array.isArray(x);
+const isStrings = (x: unknown) => Array.isArray(x) && x.every((s) => typeof s === "string");
+const isAtRisk = (m: unknown) =>
+  isObject(m) && typeof m.organizationId === "string" && Number.isInteger(m.year) && Number.isInteger(m.month) && isIsoOrNull(m.onsetNotBefore) && isIsoOrNull(m.evidenceAt);
+
+/**
+ * The full v1 contract, checked field by field (P3): the findings object, or null for the unavailable marker, NULL, or
+ * anything malformed (a bad or non-ISO date, a number for a date, a missing field, null where a value is required, a wrong
+ * type). Used at the write boundary (the route never stores a value that fails it) and on read (the monitor treats a failing
+ * value as a run without findings: FAULT:findings, nothing from it ingested). Valid values are returned unchanged.
+ */
+export function validFindings(value: unknown): UrgentFindingsV1 | null {
+  if (!isObject(value) || "unavailable" in value) return null;
+  const f = value;
+  const valid =
+    f.v === 1 &&
+    typeof f.detection === "string" &&
+    (f.thrown === undefined || f.thrown === true) &&
+    (f.truncated === undefined || f.truncated === true) &&
+    Array.isArray(f.newMonthAtRisk) &&
+    f.newMonthAtRisk.every(isAtRisk) &&
+    (f.conditionC === null || (isObject(f.conditionC) && isStrings(f.conditionC.activatedWithoutProgress) && isStrings(f.conditionC.progressWithoutActivation))) &&
+    isObject(f.runErrors) &&
+    Number.isInteger(f.runErrors.global) &&
+    (f.runErrors.global as number) >= 0 &&
+    isStrings(f.runErrors.organizations);
+  return valid ? (value as unknown as UrgentFindingsV1) : null;
+}
+
 export function buildUrgentFindings({ runErrors, alerts, atRisk = {}, thrown = false }: UrgentFindingsInput): UrgentFindingsV1 {
   let truncated = false;
   const cap = <T>(list: T[]): T[] => {

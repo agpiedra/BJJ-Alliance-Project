@@ -53,7 +53,10 @@ export interface SlotRun {
   finishedAt: Date | null;
 }
 
-/** Kept: some run started in [S − 2 min, S + 10 min) and finished by S + 10 min, whatever its status. Missed otherwise. */
+/**
+ * Kept: some run started in [S − 2 min, S + 10 min) and finished by S + 10 min, whatever its status. Missed otherwise.
+ * Only existence matters, so the read (`readJobRuns`) returns at most one such run per slot; it repeats this predicate in SQL.
+ */
 export function judgeSlots(slots: Date[], runs: SlotRun[]): { slot: Date; kept: boolean }[] {
   return slots.map((slot) => {
     const start = slot.getTime() - SLOT_EARLY_TOLERANCE_MS;
@@ -61,12 +64,6 @@ export function judgeSlots(slots: Date[], runs: SlotRun[]): { slot: Date; kept: 
     const kept = runs.some((r) => r.startedAt.getTime() >= start && r.startedAt.getTime() < deadline && r.finishedAt !== null && r.finishedAt.getTime() <= deadline);
     return { slot, kept };
   });
-}
-
-/** The `JobRun.startedAt` range that can satisfy any of `slots` (for the read). */
-export function slotRunWindow(slots: Date[]): { from: Date; to: Date } | null {
-  if (slots.length === 0) return null;
-  return { from: new Date(slots[0].getTime() - SLOT_EARLY_TOLERANCE_MS), to: new Date(slots[slots.length - 1].getTime() + SLOT_DEADLINE_MS) };
 }
 
 export const slotKey = (slot: Date) => `SLOT:${slot.toISOString().slice(0, 16)}Z`;

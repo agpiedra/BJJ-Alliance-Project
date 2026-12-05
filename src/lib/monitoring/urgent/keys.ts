@@ -1,5 +1,5 @@
 import { atRiskKey, type AtRiskEvidence, type GenerationAlertReport } from "@/lib/dues/monthly-generation-alerts";
-import type { UrgentFindingsV1 } from "@/lib/dues/urgent-findings";
+import { validFindings } from "@/lib/dues/urgent-findings";
 import { SLOT_DEADLINE_MS, type StreakOp } from "@/lib/monitoring/urgent/slots";
 
 /**
@@ -80,13 +80,11 @@ export interface FinalizedRun {
   late?: boolean;
 }
 
-/** Valid findings, or null when the column holds the unavailable marker, NULL, or anything that is not v1 findings. */
-export function validFindings(value: unknown): UrgentFindingsV1 | null {
-  if (typeof value !== "object" || value === null) return null;
-  const f = value as Partial<UrgentFindingsV1> & { unavailable?: unknown };
-  if (f.v !== 1 || "unavailable" in f || typeof f.detection !== "string" || !Array.isArray(f.newMonthAtRisk) || typeof f.runErrors !== "object" || f.runErrors === null) return null;
-  return f as UrgentFindingsV1;
-}
+/**
+ * Valid findings, or null when the column holds the unavailable marker, NULL, or anything that fails the full v1 contract
+ * (P3: a malformed value from an out-of-band write or an older/newer writer must never reach Prisma and wedge the monitor).
+ */
+export { validFindings };
 
 export interface Observation {
   dbNow: Date;
@@ -123,8 +121,8 @@ export const openOccurrence = (rows: Iterable<KeyRow>, problemKey: string) => [.
  * - A and C are cleared ONLY by a successful monitor read in which they are absent; billing findings never clear them.
  * - RUNERR:<org> is cleared by a later valid, non-thrown, untruncated, on-time run without it; RUNERR:global by a later valid
  *   on-time run with no global error; RUNDET by a later on-time run whose detection was ok.
- * - FAULT:findings is raised by a finalized run with no valid findings (marker or NULL), late or not, and cleared by a later
- *   valid on-time run.
+ * - FAULT:findings is raised by a finalized run with no valid findings (marker, NULL, or malformed: nothing of a malformed
+ *   value is ingested, so it can neither raise nor clear anything else), late or not, and cleared by a later valid on-time run.
  * - FAULT:schedule is raised while the schedule is missing or unsupported and cleared when it is supported again.
  */
 export function reconcile(existing: KeyRow[], obs: Observation): Reconciled {
