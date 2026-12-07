@@ -24,7 +24,7 @@ import { hashSecret } from "../../src/lib/crypto";
  * user — the same discipline the e2e bypass and every mutating action in
  * this app already apply.
  */
-let currentSession: { user: { id: string; role: string } | null } | null = null;
+let currentSession: { user: { id: string; role: string } | null; activeOrganizationId?: string } | null = null;
 
 vi.mock("@/auth", () => ({
   auth: () => Promise.resolve(currentSession),
