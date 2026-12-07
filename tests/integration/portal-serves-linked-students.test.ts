@@ -244,7 +244,11 @@ describe("the portal serves anyone with a linked, active student record", () => 
       currentSession = null;
       expect(await outcomeOf(requirePortalContext())).toEqual({ redirect: "/en/login" });
 
+      // F1: an outsider who still owns another organization is re-resolved there (no student record → 404), not refused.
       actAs(outsider.ownerId, org.organizationId);
+      expect(await outcomeOf(requirePortalContext())).toEqual({ notFound: true });
+      // With no active membership left anywhere, it is the no-organization notice.
+      await prisma.organizationMembership.updateMany({ where: { userId: outsider.ownerId }, data: { active: false } });
       expect(await outcomeOf(requirePortalContext())).toEqual({ redirect: "/en/no-organization-access" });
     });
   });

@@ -49,9 +49,11 @@ export async function GET(request: Request): Promise<never> {
   }
 
   const derived = accessFromContext(result.context);
-  if (!sameAccess(session.access, derived)) {
+  if (!sameAccess(session.access, derived) || session.activeOrganizationId !== result.context.organizationId) {
     // Any session update makes the jwt callback re-derive the claim for the active
-    // organization (sign-in-jwt-callback.ts); naming it also heals a token that had none.
+    // organization (sign-in-jwt-callback.ts); naming it also heals a token that had none,
+    // and a token whose selector still names an organization the person lost (F1:
+    // `getTenantContext` resolved another one for them).
     await unstable_update({ activeOrganizationId: result.context.organizationId });
   }
 

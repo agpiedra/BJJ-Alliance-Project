@@ -105,8 +105,12 @@ describe("requireTenantContext", () => {
   });
 
   it("redirects to /no-organization-access (NOT /login) when the session's active organization has no membership row — the user IS authenticated, this is a different failure", async () => {
-    const { user } = await makeOrgAndAdmin("ACTIVE");
+    const { organization, user } = await makeOrgAndAdmin("ACTIVE");
+    // F1: while they still have another active membership, the gate re-resolves to it instead of refusing.
     currentSession = { user: { id: user.id, role: "ADMIN" }, activeOrganizationId: "no-such-organization-id" };
+    await expect(requireTenantContext(STAFF_PAGE)).resolves.toMatchObject({ organizationId: organization.id });
+    // With no active membership left anywhere, it is the no-organization notice, never /login.
+    await prisma.organizationMembership.updateMany({ where: { userId: user.id }, data: { active: false } });
     expect(await redirectTargetOf(requireTenantContext(STAFF_PAGE))).toBe("/en/no-organization-access");
   });
 

@@ -47,7 +47,31 @@ export const getTenantContext = cache(async (): Promise<TenantContextResult> => 
     return resolveContext(userId, resolution.organizationId);
   }
 
-  return resolveContext(userId, organizationId);
+  const selected = await resolveContext(userId, organizationId);
+  if (selected.status !== "NO_MEMBERSHIP") {
+    return selected;
+  }
+  // F1 (docs/STAFF_REMOVAL_FOLLOWUPS.md): the session's selected organization no longer
+  // grants access (membership removed or deactivated there), but the person may still belong
+  // to others. Re-run the SAME resolution sign-in uses instead of reporting "no organization":
+  // one remaining membership -> that one; several -> the picker; none -> NO_MEMBERSHIP as
+  // before. The resolution only offers active memberships in ACTIVE organizations, and the
+  // result goes through `resolveContext` again, so the lost organization can never be
+  // re-admitted. A deactivated user (`User.active = false`) keeps NO_MEMBERSHIP: they must
+  // not be offered a picker. The token's selector still names the old organization; it is
+  // rewritten when the person picks one, signs in again, or passes /api/access/refresh.
+  const user = await prisma.user.findUnique({ where: { id: userId }, select: { active: true } });
+  if (!user?.active) {
+    return selected;
+  }
+  const resolution = await resolveActiveOrganizationForSignIn(userId);
+  if (resolution.kind === "none") {
+    return selected;
+  }
+  if (resolution.kind === "needsSelection") {
+    return { status: "NEEDS_ORGANIZATION_SELECTION" };
+  }
+  return resolveContext(userId, resolution.organizationId);
 });
 
 export class TenantAccessError extends Error {
