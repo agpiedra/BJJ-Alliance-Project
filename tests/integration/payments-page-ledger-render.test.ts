@@ -57,9 +57,11 @@ vi.mock("next-intl/server", () => ({
 }));
 // Irrelevant to this PR's own change (the status table), same stubbing technique `payments-page-card-gating.test.ts`
 // already established — `useRouter()`/form-state hooks have no app-router context outside a real Next.js request.
-vi.mock("../../src/app/[locale]/(staff)/payments/payment-entry-section", () => ({ PaymentEntrySection: () => null }));
-vi.mock("../../src/app/[locale]/(staff)/payments/package-purchase-section", () => ({ PackagePurchaseSection: () => null }));
-vi.mock("../../src/app/[locale]/(staff)/payments/prepayment-section", () => ({ PrepaymentSection: () => null }));
+// Each ledger form stub prints only the currency prop the page hands it — the page-wiring half of billing acceptance
+// L2 defect 1 (the forms' own default-from-prop behavior is proven at component level in tests/unit/*-section.test.tsx).
+vi.mock("../../src/app/[locale]/(staff)/payments/payment-entry-section", () => ({ PaymentEntrySection: (p: { currency: string }) => `[entry-currency:${p.currency}]` }));
+vi.mock("../../src/app/[locale]/(staff)/payments/package-purchase-section", () => ({ PackagePurchaseSection: (p: { currency: string }) => `[package-currency:${p.currency}]` }));
+vi.mock("../../src/app/[locale]/(staff)/payments/prepayment-section", () => ({ PrepaymentSection: (p: { currency: string }) => `[prepayment-currency:${p.currency}]` }));
 vi.mock("../../src/app/[locale]/(staff)/payments/financial-corrections-section", () => ({ FinancialCorrectionsSection: () => null }));
 vi.mock("../../src/app/[locale]/(staff)/payments/payments-table", () => ({ PaymentsTable: () => null }));
 vi.mock("@/components/payments/record-payment-form", () => ({ RecordPaymentForm: () => null }));
@@ -580,5 +582,21 @@ describe("payments/page.tsx: ledger status table (page-level)", () => {
     expect(html).not.toContain("Corrections");
     expect(html).not.toContain("Debt status");
     expect(html).toContain(enMessages.payments.recordCard.heading);
+  });
+
+  it("REQUIRED (billing acceptance L2 defect 1): the three ledger forms receive the organization's own configured currency, for a CRC and a USD organization", async () => {
+    mockActive = true;
+    const { currency: original } = await prisma.organization.findUniqueOrThrow({ where: { id: fixture.org.id }, select: { currency: true } });
+    try {
+      for (const currency of ["CRC", "USD"] as const) {
+        await prisma.organization.update({ where: { id: fixture.org.id }, data: { currency } });
+        const html = await renderAs(fixture.admin.id, fixture.org.id);
+        expect(html).toContain(`[entry-currency:${currency}]`);
+        expect(html).toContain(`[package-currency:${currency}]`);
+        expect(html).toContain(`[prepayment-currency:${currency}]`);
+      }
+    } finally {
+      await prisma.organization.update({ where: { id: fixture.org.id }, data: { currency: original } });
+    }
   });
 });

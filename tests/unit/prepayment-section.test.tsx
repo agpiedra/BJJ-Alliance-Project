@@ -35,7 +35,7 @@ const TODAY_LOCAL = { year: 2027, month: 6, day: 15 };
 function renderSection(props: Partial<React.ComponentProps<typeof PrepaymentSection>> = {}) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <PrepaymentSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" {...props} />
+      <PrepaymentSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" currency="USD" {...props} />
     </NextIntlClientProvider>,
   );
 }
@@ -490,5 +490,34 @@ describe("reload-recovery mount check (own operation only)", () => {
     await waitFor(() => expect(screen.getByLabelText(/Student/i)).toBeInTheDocument());
     expect(checkSubmissionOutcome).not.toHaveBeenCalled();
     expect(window.localStorage.length).toBe(1);
+  });
+});
+
+describe("billing acceptance L2 defect 1: the tender currency defaults to the organization's own currency, never a hard-coded USD", () => {
+  it.each(["CRC", "USD"] as const)("a %s organization's form starts in that currency and submits it", async (orgCurrency) => {
+    prepayMonths.mockResolvedValue({ ok: true, obligationIds: ["pob1"], paymentId: "p1", settlementIds: ["s1"], totalMinor: 20000 });
+    renderSection({ currency: orgCurrency });
+    await selectStudentAndFillAmount();
+    expect(screen.getByLabelText(/^Currency/)).toHaveValue(orgCurrency);
+
+    fireEvent.click(screen.getByRole("button", { name: /Submit prepayment/i }));
+
+    await waitFor(() => expect(prepayMonths).toHaveBeenCalledTimes(1));
+    expect((prepayMonths.mock.calls[0][2] as FormData).get("tenderCurrency")).toBe(orgCurrency);
+  });
+
+  it("an intentional other-currency choice is submitted; the next prepayment starts in the organization's currency again", async () => {
+    prepayMonths.mockResolvedValue({ ok: true, obligationIds: ["pob1"], paymentId: "p1", settlementIds: ["s1"], totalMinor: 20000 });
+    renderSection({ currency: "CRC" });
+    await selectStudentAndFillAmount();
+    fireEvent.change(screen.getByLabelText(/^Currency/), { target: { value: "USD" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /Submit prepayment/i }));
+    await waitFor(() => expect(screen.getByText("Prepayment recorded.")).toBeInTheDocument());
+    expect((prepayMonths.mock.calls[0][2] as FormData).get("tenderCurrency")).toBe("USD");
+
+    fireEvent.click(screen.getByRole("button", { name: /Record another/i }));
+    await selectStudentAndFillAmount();
+    expect(screen.getByLabelText(/^Currency/)).toHaveValue("CRC");
   });
 });

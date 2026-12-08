@@ -80,11 +80,14 @@ export function PrepaymentSection({
   currentUserId,
   students,
   plansHref,
+  currency: organizationCurrency,
 }: {
   organizationId: string;
   currentUserId: string;
   students: Student[];
   plansHref: string;
+  /** The organization's configured currency — the tender currency every new prepayment starts in (see `PaymentEntrySection`). */
+  currency: Currency;
 }) {
   const t = useTranslations("payments.prepayment");
   const tMethod = useTranslations("payments.method");
@@ -110,7 +113,7 @@ export function PrepaymentSection({
   const [studentDataRetryNonce, setStudentDataRetryNonce] = useState(0);
 
   const [amount, setAmount] = useState("");
-  const [currency, setCurrency] = useState<Currency>("USD");
+  const [currency, setCurrency] = useState<Currency>(organizationCurrency);
   const [receivedOn, setReceivedOn] = useState(browserTodayIso());
   const [branchToday, setBranchToday] = useState<CalendarDate | null>(null);
   const [method, setMethod] = useState<PaymentMethod>("EFECTIVO");
@@ -465,6 +468,7 @@ export function PrepaymentSection({
     setHorizonEnd(null);
     setAdvisoryStatus("loading");
     setAmount("");
+    setCurrency(organizationCurrency);
     receivedOnTouchedRef.current = false;
     setReceivedOn(browserTodayIso());
     setBranchToday(null);

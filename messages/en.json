@@ -1340,7 +1340,7 @@
     },
     "ledgerEntry": {
       "heading": "Record a ledger payment",
-      "body": "Settles outstanding dues against the new ledger. Nothing here replaces \"Record a payment\" above.",
+      "body": "Settles outstanding dues against the new ledger.",
       "submit": "Record payment",
       "submitting": "Recording...",
       "recordAnother": "Record another payment",

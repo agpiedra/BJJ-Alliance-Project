@@ -78,10 +78,14 @@ export function PaymentEntrySection({
   students,
   organizationRole,
   plansHref,
+  currency: organizationCurrency,
 }: {
   organizationId: string;
   currentUserId: string;
   students: Student[];
+  /** The organization's configured currency (`Organization.currency`) — the tender currency every new payment starts
+   * in. The owner may still pick another one per payment; existing exchange-rate handling applies to that choice. */
+  currency: Currency;
   /** Point 8: a capture outcome's own guidance is role-aware — only an `ADMIN` can see the receipt queue section on
    * `payments/plans/page.tsx` (that page gates it to `organizationRole === "ADMIN"` even though a `DIRECTOR` can
    * load the page itself); a `DIRECTOR` is never shown a link implying access they don't have. */
@@ -103,7 +107,7 @@ export function PaymentEntrySection({
   const [obligationsRetryNonce, setObligationsRetryNonce] = useState(0);
 
   const [amount, setAmount] = useState("");
-  const [currency, setCurrency] = useState<Currency>("USD");
+  const [currency, setCurrency] = useState<Currency>(organizationCurrency);
   const [receivedOn, setReceivedOn] = useState(browserTodayIso());
   const [receivedOnTouched, setReceivedOnTouched] = useState(false);
   const [branchToday, setBranchToday] = useState<CalendarDate | null>(null);
@@ -391,6 +395,7 @@ export function PaymentEntrySection({
   function resetForm() {
     setSelectedStudentId("");
     setAmount("");
+    setCurrency(organizationCurrency);
     setReceivedOnTouched(false);
     setReceivedOn(browserTodayIso());
     setBranchToday(null);

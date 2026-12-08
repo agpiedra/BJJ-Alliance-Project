@@ -44,10 +44,10 @@ function renderBothCards() {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <div data-testid="ordinary-card">
-        <PaymentEntrySection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} organizationRole="ADMIN" plansHref="/en/payments/plans" />
+        <PaymentEntrySection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} organizationRole="ADMIN" plansHref="/en/payments/plans" currency="USD" />
       </div>
       <div data-testid="package-card">
-        <PackagePurchaseSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" />
+        <PackagePurchaseSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" currency="USD" />
       </div>
     </NextIntlClientProvider>,
   );
@@ -60,13 +60,13 @@ function renderAllThreeCards() {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
       <div data-testid="ordinary-card">
-        <PaymentEntrySection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} organizationRole="ADMIN" plansHref="/en/payments/plans" />
+        <PaymentEntrySection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} organizationRole="ADMIN" plansHref="/en/payments/plans" currency="USD" />
       </div>
       <div data-testid="package-card">
-        <PackagePurchaseSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" />
+        <PackagePurchaseSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" currency="USD" />
       </div>
       <div data-testid="prepayment-card">
-        <PrepaymentSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" />
+        <PrepaymentSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" currency="USD" />
       </div>
     </NextIntlClientProvider>,
   );

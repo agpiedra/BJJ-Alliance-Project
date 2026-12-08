@@ -103,6 +103,10 @@ export default async function PaymentsPage() {
   // own `status: "ACTIVE"`-filtered roster, correct for the legacy flow, wrong here — real ledger debt does not depend
   // on current billing eligibility). Fetched only when the card can actually render.
   const paymentEntryStudents = canRecordPayments && ledgerActive ? await listStudentsForPaymentEntry(context) : [];
+  // The three ledger forms start in the organization's currency and keep their draft in client state; keying them on
+  // organization + currency remounts them (fresh draft, fresh default) whenever either changes, so no draft or
+  // currency choice from one organization (or from before a currency change) is ever carried into the next.
+  const ledgerFormKey = `${context.organizationId}:${organization.currency}`;
 
   const paidRows = rows.filter((r) => r.bucket === "PAID");
   const pendingRows = rows.filter((r) => r.bucket === "PENDING");
@@ -218,6 +222,8 @@ export default async function PaymentsPage() {
           </CardHeader>
           <CardContent className="pt-4">
             <PaymentEntrySection
+              key={ledgerFormKey}
+              currency={organization.currency}
               organizationId={context.organizationId}
               currentUserId={context.actorUserId}
               students={paymentEntryStudents.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, academyId: s.homeAcademyId, academyName: s.homeAcademyName }))}
@@ -238,6 +244,8 @@ export default async function PaymentsPage() {
           </CardHeader>
           <CardContent className="pt-4">
             <PackagePurchaseSection
+              key={ledgerFormKey}
+              currency={organization.currency}
               organizationId={context.organizationId}
               currentUserId={context.actorUserId}
               students={paymentEntryStudents.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, academyId: s.homeAcademyId, academyName: s.homeAcademyName }))}
@@ -257,6 +265,8 @@ export default async function PaymentsPage() {
           </CardHeader>
           <CardContent className="pt-4">
             <PrepaymentSection
+              key={ledgerFormKey}
+              currency={organization.currency}
               organizationId={context.organizationId}
               currentUserId={context.actorUserId}
               students={paymentEntryStudents.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, academyId: s.homeAcademyId, academyName: s.homeAcademyName }))}

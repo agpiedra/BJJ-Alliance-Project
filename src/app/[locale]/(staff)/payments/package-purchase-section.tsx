@@ -82,11 +82,14 @@ export function PackagePurchaseSection({
   currentUserId,
   students,
   plansHref,
+  currency: organizationCurrency,
 }: {
   organizationId: string;
   currentUserId: string;
   students: Student[];
   plansHref: string;
+  /** The organization's configured currency — the tender currency every new purchase starts in (see `PaymentEntrySection`). */
+  currency: Currency;
 }) {
   const t = useTranslations("payments.packagePurchase");
   const tMethod = useTranslations("payments.method");
@@ -108,7 +111,7 @@ export function PackagePurchaseSection({
   const [studentDataRetryNonce, setStudentDataRetryNonce] = useState(0);
 
   const [amount, setAmount] = useState("");
-  const [currency, setCurrency] = useState<Currency>("USD");
+  const [currency, setCurrency] = useState<Currency>(organizationCurrency);
   const [receivedOn, setReceivedOn] = useState(browserTodayIso());
   const [receivedOnTouched, setReceivedOnTouched] = useState(false);
   const [branchToday, setBranchToday] = useState<CalendarDate | null>(null);
@@ -418,6 +421,7 @@ export function PackagePurchaseSection({
     setRequestedStartMonth("");
     requestedStartMonthTouchedRef.current = false;
     setAmount("");
+    setCurrency(organizationCurrency);
     setReceivedOnTouched(false);
     setReceivedOn(browserTodayIso());
     setBranchToday(null);

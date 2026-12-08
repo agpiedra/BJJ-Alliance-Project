@@ -1340,7 +1340,7 @@
     },
     "ledgerEntry": {
       "heading": "Registrar un pago (nuevo sistema)",
-      "body": "Liquida saldos pendientes contra el nuevo sistema de cuentas. Esto no reemplaza \"Registrar un pago\" arriba.",
+      "body": "Liquida saldos pendientes contra el nuevo sistema de cuentas.",
       "submit": "Registrar pago",
       "submitting": "Registrando...",
       "recordAnother": "Registrar otro pago",
