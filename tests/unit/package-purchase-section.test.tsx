@@ -37,7 +37,7 @@ const TODAY_LOCAL = { year: 2027, month: 6, day: 15 };
 function renderSection(props: Partial<React.ComponentProps<typeof PackagePurchaseSection>> = {}) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <PackagePurchaseSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" {...props} />
+      <PackagePurchaseSection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} plansHref="/en/payments/plans" currency="USD" {...props} />
     </NextIntlClientProvider>,
   );
 }
@@ -391,5 +391,34 @@ describe("reload-recovery mount check (own operation only)", () => {
     await waitFor(() => expect(screen.getByLabelText(/Student/i)).toBeInTheDocument());
     expect(checkSubmissionOutcome).not.toHaveBeenCalled();
     expect(window.localStorage.length).toBe(1); // untouched
+  });
+});
+
+describe("billing acceptance L2 defect 1: the tender currency defaults to the organization's own currency, never a hard-coded USD", () => {
+  it.each(["CRC", "USD"] as const)("a %s organization's form starts in that currency and submits it", async (orgCurrency) => {
+    purchasePackage.mockResolvedValue({ ok: true, obligationId: "pkgob1", paymentId: "p1", settlementIds: ["s1"], totalMinor: 37000 });
+    renderSection({ currency: orgCurrency });
+    await selectStudentPlanAndFillAmount([{ ...PLAN, currency: orgCurrency } as typeof PLAN], [{ ...DEBT_ITEM, currency: orgCurrency } as typeof DEBT_ITEM]);
+    expect(screen.getByLabelText(/^Currency/)).toHaveValue(orgCurrency);
+
+    fireEvent.click(screen.getByRole("button", { name: /Purchase package/i }));
+
+    await waitFor(() => expect(purchasePackage).toHaveBeenCalledTimes(1));
+    expect((purchasePackage.mock.calls[0][2] as FormData).get("tenderCurrency")).toBe(orgCurrency);
+  });
+
+  it("an intentional other-currency choice is submitted; the next purchase starts in the organization's currency again", async () => {
+    purchasePackage.mockResolvedValue({ ok: true, obligationId: "pkgob1", paymentId: "p1", settlementIds: ["s1"], totalMinor: 37000 });
+    renderSection({ currency: "CRC" });
+    await selectStudentPlanAndFillAmount();
+    fireEvent.change(screen.getByLabelText(/^Currency/), { target: { value: "USD" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /Purchase package/i }));
+    await waitFor(() => expect(screen.getByText("Package purchased.")).toBeInTheDocument());
+    expect((purchasePackage.mock.calls[0][2] as FormData).get("tenderCurrency")).toBe("USD");
+
+    fireEvent.click(screen.getByRole("button", { name: /Record another/i }));
+    await selectStudentPlanAndFillAmount();
+    expect(screen.getByLabelText(/^Currency/)).toHaveValue("CRC");
   });
 });

@@ -30,7 +30,7 @@ const TODAY_LOCAL = { year: 2027, month: 2, day: 15 };
 function renderSection(props: Partial<React.ComponentProps<typeof PaymentEntrySection>> = {}) {
   return render(
     <NextIntlClientProvider locale="en" messages={enMessages}>
-      <PaymentEntrySection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} organizationRole="ADMIN" plansHref="/en/payments/plans" {...props} />
+      <PaymentEntrySection organizationId={ORG_ID} currentUserId={USER_ID} students={STUDENTS} organizationRole="ADMIN" plansHref="/en/payments/plans" currency="USD" {...props} />
     </NextIntlClientProvider>,
   );
 }
@@ -610,5 +610,39 @@ describe("round 3, point 3: the alreadySettled reconciliation fetch is locked, a
     const formData = recordPayment.mock.calls[1][2] as FormData;
     expect(formData.get("studentId")).toBe("student-2");
     expect(formData.getAll("obligationIds")).toEqual(["ob-B"]);
+  });
+});
+
+describe("billing acceptance L2 defect 1: the tender currency defaults to the organization's own currency, never a hard-coded USD", () => {
+  it.each(["CRC", "USD"] as const)("a %s organization's form starts in that currency and submits it", async (orgCurrency) => {
+    recordPayment.mockResolvedValue({ ok: true, paymentId: "p1", settlementIds: ["s1"], feeIds: [], totalMinor: 10000 });
+    renderSection({ currency: orgCurrency });
+    await selectStudentAndFillAmount([{ ...OBLIGATION, currency: orgCurrency }]);
+    expect(screen.getByLabelText(/^Currency/)).toHaveValue(orgCurrency);
+
+    fireEvent.click(screen.getByRole("button", { name: /Record payment/i }));
+
+    await waitFor(() => expect(recordPayment).toHaveBeenCalledTimes(1));
+    expect((recordPayment.mock.calls[0][2] as FormData).get("tenderCurrency")).toBe(orgCurrency);
+  });
+
+  it("an intentional other-currency choice survives a refusal and is submitted; the next payment starts in the organization's currency again", async () => {
+    recordPayment.mockResolvedValueOnce({ ok: false, error: "notASelectableTotal", selectableTotals: ["100.00"] });
+    renderSection({ currency: "CRC" });
+    await selectStudentAndFillAmount([{ ...OBLIGATION, currency: "CRC" }]);
+    fireEvent.change(screen.getByLabelText(/^Currency/), { target: { value: "USD" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /Record payment/i }));
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    expect(screen.getByLabelText(/^Currency/)).toHaveValue("USD");
+
+    recordPayment.mockResolvedValueOnce({ ok: true, paymentId: "p1", settlementIds: ["s1"], feeIds: [], totalMinor: 10000 });
+    fireEvent.click(screen.getByRole("button", { name: /Record payment/i }));
+    await waitFor(() => expect(screen.getByText("Payment recorded.")).toBeInTheDocument());
+    expect((recordPayment.mock.calls[1][2] as FormData).get("tenderCurrency")).toBe("USD");
+
+    fireEvent.click(screen.getByRole("button", { name: /Record another/i }));
+    await selectStudentAndFillAmount([{ ...OBLIGATION, currency: "CRC" }]);
+    expect(screen.getByLabelText(/^Currency/)).toHaveValue("CRC");
   });
 });
