@@ -8,8 +8,9 @@ export type InvitationSummary =
   | {
       valid: true;
       /** "setPassword": a brand-new account or an unaccepted placeholder chooses one.
-       * "join": the person already has an account — its password is never touched and none is asked for. */
-      mode: "setPassword" | "join";
+       * "join": the person already has an account — its password is never touched and none is asked for.
+       * "ambiguous": case-only duplicate accounts match the address — acceptance refuses, so nothing is offered. */
+      mode: "setPassword" | "join" | "ambiguous";
       organizationName: string;
       role: string;
       /** The visitor's own session belongs to the person invited. Decided here, where the invitation's
@@ -45,13 +46,13 @@ export async function describeInvitation(token: string, sessionEmail?: string | 
     return { valid: false };
   }
 
-  // Found the way acceptance finds it. Case-only duplicates: "join" asks for no password, and acceptance then refuses
-  // with ambiguousAccount — nothing is set on either account.
+  // Found the way acceptance finds it. Case-only duplicates: "ambiguous" — the page offers nothing, and acceptance itself
+  // still refuses with ambiguousAccount, so nothing is set on either account whatever is posted.
   const match = await findAccountByEmail(invitation.email);
   const user = match.kind === "one" ? await prisma.user.findUnique({ where: { id: match.id }, select: { active: true } }) : null;
   return {
     valid: true,
-    mode: match.kind !== "ambiguous" && (!user || !user.active) ? "setPassword" : "join",
+    mode: match.kind === "ambiguous" ? "ambiguous" : !user || !user.active ? "setPassword" : "join",
     organizationName: invitation.organization.name,
     role: invitation.role,
     alreadySignedIn: Boolean(sessionEmail) && sessionEmail!.toLowerCase() === invitation.email.toLowerCase(),

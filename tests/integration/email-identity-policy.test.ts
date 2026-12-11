@@ -330,6 +330,8 @@ describe("F2 email identity policy", () => {
       });
       const before = await state();
       expect(before.likeAddress).toHaveLength(2);
+      // The page is told up front (it renders the refusal, no form); the server refusal below stands on its own.
+      expect(await describeInvitation(token)).toMatchObject({ valid: true, mode: "ambiguous" });
       expect(await accept(token, { password: PASSWORD })).toMatchObject({ error: "ambiguousAccount" });
       expect(await accept(token)).toMatchObject({ error: "ambiguousAccount" });
       expect(await state()).toEqual(before);

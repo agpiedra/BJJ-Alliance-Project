@@ -27,6 +27,16 @@ export function AcceptInvitationForm({ locale, token, summary }: { locale: strin
     );
   }
 
+  // F2: case-only duplicate accounts match this address. Acceptance refuses on the server whatever is posted; the page
+  // says so up front instead of offering to join, and offers no form at all.
+  if (summary.mode === "ambiguous") {
+    return (
+      <AuthCard>
+        <p className="text-sm text-destructive" role="alert">{t("ambiguousAccount")}</p>
+      </AuthCard>
+    );
+  }
+
   const params = { organization: summary.organizationName, role: tRole(summary.role as never) };
 
   // An existing account just joined. No session is minted from a link, so someone who is NOT signed

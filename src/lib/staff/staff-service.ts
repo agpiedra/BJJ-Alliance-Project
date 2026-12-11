@@ -4,6 +4,7 @@ import { requireEnv } from "@/lib/env";
 import { sendTransactionalEmail, type EmailSendOutcome } from "@/lib/email/send-transactional-email";
 import type { TenantContext } from "@/lib/tenant/types";
 import { isStaffRole, type StaffMembershipRole } from "@/lib/staff/staff-role";
+import { findAccountByEmail } from "@/lib/auth/account-by-email";
 
 /**
  * Staff management, as plain functions over a resolved `TenantContext` — the
@@ -377,6 +378,9 @@ export async function resendStaffInvitation(context: TenantContext, invitationId
     const previous = await tx.invitation.findFirst({ where: { id: invitationId, organizationId } });
     if (!previous) return { error: "notFound" as const };
     if (previous.usedAt || previous.revokedAt || !isStaffRole(previous.role)) return { error: "notPending" as const };
+    // F2: acceptance refuses an address that matches case-only duplicate accounts, so a new link to one could never be
+    // used. Refuse here, before anything is written or sent — the same check acceptance and inviting use.
+    if ((await findAccountByEmail(previous.email)).kind === "ambiguous") return { error: "ambiguousAccount" as const };
 
     // Replacement candidates, captured NOW: the resent invitation and every other live link of the same offer. A later
     // settlement may retire only these — never an invitation issued after this point.

@@ -58,3 +58,34 @@ describe("the page shown after an existing account joins", () => {
     expect(screen.queryByText(/contraseña que ya tienes/i)).toBeNull();
   });
 });
+
+/**
+ * F2: when case-only duplicate accounts match the invitation's address, `describeInvitation` says "ambiguous". The
+ * page used to render the normal Join card ("your password stays exactly as it is") and only refused after the click.
+ * It now refuses up front and offers no form; the server action still refuses on its own (tests/integration).
+ */
+describe("an invitation whose address matches case-only duplicate accounts", () => {
+  afterEach(cleanup);
+
+  const ambiguous = { valid: true as const, mode: "ambiguous" as const, organizationName: "Alliance Heredia", role: "INSTRUCTOR", alreadySignedIn: false };
+  const renderAmbiguous = (locale: "en" | "es") =>
+    render(
+      <NextIntlClientProvider locale={locale} messages={locale === "en" ? enMessages : esMessages}>
+        <AcceptInvitationForm locale={locale} token="t" summary={ambiguous} />
+      </NextIntlClientProvider>,
+    );
+
+  it.each([
+    ["en", enMessages.auth.acceptInvitation],
+    ["es", esMessages.auth.acceptInvitation],
+  ] as const)("REQUIRED (%s): shows the refusal, not the join offer, and cannot proceed", (locale, m) => {
+    const { container } = renderAmbiguous(locale);
+    expect(screen.getByRole("alert").textContent).toBe(m.ambiguousAccount);
+    // None of the join/password wording, and nothing to submit.
+    expect(screen.queryByText(m.joinBody.split("{")[0].trim(), { exact: false })).toBeNull();
+    expect(container.textContent).not.toContain(m.joinSubmit);
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(container.querySelector("form")).toBeNull();
+    expect(container.querySelector("input")).toBeNull();
+  });
+});
