@@ -45,7 +45,8 @@ const registrationSchema = z.strictObject({
   country: z.string().min(1).max(100),
   city: z.string().min(1).max(100),
   contactName: z.string().min(1).max(200),
-  contactEmail: z.string().email(),
+  // Stored canonical (lib/auth/account-by-email.ts): it becomes the Owner's sign-in address at approval.
+  contactEmail: z.string().trim().toLowerCase().email(),
   contactPhone: z.string().min(1).max(50),
   studentCountBand: z.string().min(1).max(50),
   referralSource: z.string().max(200).optional(),
@@ -174,11 +175,12 @@ export async function registerOrganization(_prevState: RegistrationState, formDa
   });
   if (existingSlug) return slugTakenResult();
 
-  const existingContactEmail = await prisma.organization.findFirst({
-    where: { contactEmail: data.contactEmail, status: { in: ["PENDING", "ACTIVE"] } },
-    select: { id: true },
-  });
-  if (existingContactEmail) {
+  // Case-insensitive and literal: organizations registered before canonical storage keep their casing.
+  const existingContactEmail = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Organization"
+    WHERE lower("contactEmail") = lower(${data.contactEmail}) AND status IN ('PENDING', 'ACTIVE')
+    LIMIT 1`;
+  if (existingContactEmail.length > 0) {
     // Handled gracefully — the doc's own acceptance criterion ("duplicate
     // contact emails... handled without a 500") — not a security-sensitive
     // disclosure: this is a public form telling the submitter their own

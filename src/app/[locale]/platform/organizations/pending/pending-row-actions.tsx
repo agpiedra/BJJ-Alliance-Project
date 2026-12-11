@@ -8,6 +8,12 @@ import type { InvitationReport } from "@/lib/organizations/invitation-feedback";
 import { InvitationFeedbackNotice } from "../invitation-feedback-notice";
 import { approveOrganizationAction, rejectOrganizationAction } from "../actions";
 
+/** Every code approveOrganizationAction / rejectOrganizationAction return; anything else shows the generic message. */
+const ERROR_CODES = ["noteRequired", "notFound", "notApprovable", "notPending", "ambiguousAccount"] as const;
+type ErrorCode = (typeof ERROR_CODES)[number];
+const errorKey = (code: string): ErrorCode | "unexpectedError" =>
+  (ERROR_CODES as readonly string[]).includes(code) ? (code as ErrorCode) : "unexpectedError";
+
 interface Approval {
   organizationId: string;
   organizationName: string;
@@ -83,7 +89,7 @@ export function PendingRowActions({ organizationId, organizationName }: { organi
           placeholder={t("rejectNotePlaceholder")}
           disabled={isPending}
         />
-        {error && <p className="text-sm text-destructive">{t(error as "noteRequired")}</p>}
+        {error && <p role="alert" className="text-sm text-destructive">{t(errorKey(error))}</p>}
         <div className="flex gap-2">
           <Button variant="destructive" size="sm" disabled={isPending} onClick={handleReject}>
             {t("confirmReject")}
@@ -104,7 +110,7 @@ export function PendingRowActions({ organizationId, organizationName }: { organi
       <Button variant="ghost" size="sm" disabled={isPending} onClick={() => setRejecting(true)}>
         {t("reject")}
       </Button>
-      {error && <p className="text-sm text-destructive self-center">{error}</p>}
+      {error && <p role="alert" className="text-sm text-destructive self-center">{t(errorKey(error))}</p>}
     </div>
   );
 }

@@ -1,6 +1,7 @@
 import { prisma } from "@/lib/prisma";
 import { digestLookupSecret } from "@/lib/crypto";
 import { requireEnv } from "@/lib/env";
+import { findAccountByEmail } from "@/lib/auth/account-by-email";
 
 export type InvitationSummary =
   | { valid: false }
@@ -44,10 +45,13 @@ export async function describeInvitation(token: string, sessionEmail?: string | 
     return { valid: false };
   }
 
-  const user = await prisma.user.findUnique({ where: { email: invitation.email }, select: { active: true } });
+  // Found the way acceptance finds it. Case-only duplicates: "join" asks for no password, and acceptance then refuses
+  // with ambiguousAccount — nothing is set on either account.
+  const match = await findAccountByEmail(invitation.email);
+  const user = match.kind === "one" ? await prisma.user.findUnique({ where: { id: match.id }, select: { active: true } }) : null;
   return {
     valid: true,
-    mode: !user || !user.active ? "setPassword" : "join",
+    mode: match.kind !== "ambiguous" && (!user || !user.active) ? "setPassword" : "join",
     organizationName: invitation.organization.name,
     role: invitation.role,
     alreadySignedIn: Boolean(sessionEmail) && sessionEmail!.toLowerCase() === invitation.email.toLowerCase(),

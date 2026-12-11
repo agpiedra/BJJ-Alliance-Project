@@ -10,6 +10,7 @@ import { fireAndForget } from "@/lib/notifications/fire-and-forget";
 import { Role, StudentStatus } from "@/generated/prisma/client";
 import { todayInAsDbDate } from "@/lib/students/status-history";
 import { lockOrganizationGate } from "@/lib/dues/activation-gate";
+import { findAccountByEmail } from "@/lib/auth/account-by-email";
 
 const signupSchema = z
   .object({
@@ -20,7 +21,8 @@ const signupSchema = z
     firstName: z.string().min(1).max(100),
     lastName: z.string().min(1).max(100),
     phone: z.string().min(1),
-    email: z.string().email(),
+    // Stored canonical (lib/auth/account-by-email.ts).
+    email: z.string().trim().toLowerCase().email(),
     // MULTI_ACADEMY_AND_KIDS_BELTS.md Phase 5 — no longer a fixed
     // z.enum(["escazu", "escalante"]): valid values now depend on which
     // organization's academies the form actually listed, which this schema
@@ -78,8 +80,8 @@ export async function signup(orgSlug: string, _prevState: SignupState, formData:
     return { error: "organizationUnavailable" };
   }
 
-  const existingEmail = await prisma.user.findUnique({ where: { email: data.email } });
-  if (existingEmail) {
+  // Any account at this address in any case — including case-only duplicates — means taken.
+  if ((await findAccountByEmail(data.email)).kind !== "none") {
     return { error: "emailTaken", fieldErrors: { email: ["emailTaken"] } };
   }
 
@@ -116,12 +118,13 @@ export async function signup(orgSlug: string, _prevState: SignupState, formData:
     return { error: "invalid", fieldErrors: { homeAcademySlug: ["invalid"] } };
   }
 
-  const existingStudentWithoutAccount = await prisma.student.findFirst({
-    where: { email: data.email, organizationId: homeAcademy.organizationId, userId: null },
-    select: { id: true },
-  });
+  // Case-insensitive and literal: staff type student addresses as given, in any case.
+  const existingStudentWithoutAccount = await prisma.$queryRaw<{ id: string }[]>`
+    SELECT id FROM "Student"
+    WHERE "organizationId" = ${homeAcademy.organizationId} AND "userId" IS NULL AND lower(email) = lower(${data.email})
+    LIMIT 1`;
 
-  if (existingStudentWithoutAccount) {
+  if (existingStudentWithoutAccount.length > 0) {
     return {
       error: "emailLinkedToExistingStudent",
       fieldErrors: { email: ["emailLinkedToExistingStudent"] },

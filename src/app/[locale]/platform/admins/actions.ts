@@ -6,6 +6,7 @@ import { prisma } from "@/lib/prisma";
 import { resolveSuperAdminActionContext } from "@/lib/auth/require-super-admin";
 import { grantSuperAdminFlag, revokeSuperAdminFlag } from "@/lib/tenant/platform-lookups";
 import type { ActionState } from "@/lib/action-state";
+import { findAccountByEmail } from "@/lib/auth/account-by-email";
 
 /**
  * MULTI_ACADEMY_AND_KIDS_BELTS.md Phase 6 — `isSuperAdmin` had exactly one
@@ -22,7 +23,10 @@ export async function grantSuperAdmin(_prevState: ActionState, formData: FormDat
   const email = String(formData.get("email") ?? "").trim();
   if (!email) return { error: "invalid", fieldErrors: { email: ["required"] } };
 
-  const target = await prisma.user.findUnique({ where: { email }, select: { id: true, isSuperAdmin: true } });
+  // Case-insensitive; never a guess between case-only duplicates for a platform-wide grant.
+  const match = await findAccountByEmail(email);
+  if (match.kind === "ambiguous") return { error: "ambiguousAccount", fieldErrors: { email: ["ambiguousAccount"] } };
+  const target = match.kind === "one" ? await prisma.user.findUnique({ where: { id: match.id }, select: { id: true, isSuperAdmin: true } }) : null;
   if (!target) return { error: "userNotFound", fieldErrors: { email: ["userNotFound"] } };
   if (target.isSuperAdmin) return { error: "alreadyGranted" };
 

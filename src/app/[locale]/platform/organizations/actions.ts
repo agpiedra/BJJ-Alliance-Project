@@ -4,7 +4,7 @@ import { revalidatePath } from "next/cache";
 import { getLocale } from "next-intl/server";
 import { prisma } from "@/lib/prisma";
 import { resolveSuperAdminActionContext } from "@/lib/auth/require-super-admin";
-import { approveOrganization, OrganizationNotApprovableError } from "@/lib/organizations/approve-organization";
+import { AmbiguousAccountError, approveOrganization, OrganizationNotApprovableError } from "@/lib/organizations/approve-organization";
 import { invitationReportOf, type InvitationReport } from "@/lib/organizations/invitation-feedback";
 import type { ActionState } from "@/lib/action-state";
 
@@ -42,6 +42,7 @@ export async function approveOrganizationAction(organizationId: string): Promise
     if (error instanceof OrganizationNotApprovableError) {
       return { error: "notApprovable" };
     }
+    if (error instanceof AmbiguousAccountError) return { error: "ambiguousAccount" };
     throw error;
   }
 

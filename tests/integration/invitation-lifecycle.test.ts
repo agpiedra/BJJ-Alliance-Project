@@ -53,7 +53,7 @@ vi.mock("@/lib/prisma", async (importOriginal) => {
   return { ...real, prisma };
 });
 
-const { approveOrganization } = await import("../../src/lib/organizations/approve-organization");
+const { approveOrganization, AmbiguousAccountError } = await import("../../src/lib/organizations/approve-organization");
 const { acceptInvitation } = await import("../../src/app/[locale]/accept-invitation/actions");
 const { revokeStaffInvitation } = await import("../../src/lib/staff/staff-service");
 const { requireOrganizationAccess } = await import("../../src/lib/tenant/context");
@@ -294,8 +294,10 @@ describe("lifecycle by outcome", () => {
 
 describe("address scope — an invitation's recipient is its exact stored address, the same identity acceptance resolves", () => {
   /**
-   * `User.email` is unique case-SENSITIVELY and acceptance resolves the account with an exact lookup, so two addresses
-   * that differ only by case can be two distinct accounts. Lifecycle matching must never let one interfere with the other.
+   * `User.email` is unique case-SENSITIVELY, so two accounts can differ only by case. Under the F2 policy
+   * (lib/auth/account-by-email.ts) acceptance resolves the account case-insensitively and NEVER picks between such
+   * duplicates: every link to that address, and the Owner's resend, is refused before anything is written, until the
+   * duplicate is resolved by hand. These tests used to pin the opposite (each variant accepted as its own identity).
    */
   async function caseVariantAccount(contactEmail: string) {
     const email = contactEmail.toUpperCase();
@@ -311,42 +313,44 @@ describe("address scope — an invitation's recipient is its exact stored addres
     return { token, id: row.id };
   }
 
-  it("two distinct case-variant accounts: accepting one's invitation neither revokes the other's nor blocks the other's resend", async () => {
+  it("case-only duplicate accounts: neither address's link is accepted, and both links stay live", async () => {
     const { org, contactEmail, oToken, oId } = await approvedOrganization();
     const variant = await caseVariantAccount(contactEmail);
     expect(variant.user.id).not.toBe((await prisma.user.findUniqueOrThrow({ where: { email: contactEmail } })).id);
     const theirs = await invitationFor(org.id, variant.email);
+    const ownerId = (await prisma.user.findUniqueOrThrow({ where: { email: contactEmail } })).id;
+    const accountState = async () => ({
+      users: await prisma.user.findMany({
+        where: { id: { in: [ownerId, variant.user.id] } },
+        orderBy: { id: "asc" },
+        select: { id: true, email: true, passwordHash: true, credentialsVersion: true, active: true, isSuperAdmin: true, lastActiveOrganizationId: true },
+      }),
+      memberships: await prisma.organizationMembership.findMany({ where: { userId: { in: [ownerId, variant.user.id] } }, orderBy: { id: "asc" } }),
+      invitations: await prisma.invitation.findMany({ where: { organizationId: org.id }, orderBy: { id: "asc" } }),
+    });
+    const before = await accountState();
 
-    expect(await accept(theirs.token)).toBe("accepted");
-    expect(await row(oId)).toEqual({ usedAt: null, acceptedAt: null, revokedAt: null }); // the owner's link is untouched
-
-    respondWith("accepted");
-    expect(await approveOrganization(org.slug, approverId)).toMatchObject({ invitationIssue: "issued", invitationSettlement: "settled" });
-    expect(sendMock).toHaveBeenCalledTimes(1);
-    expect(await accept(oToken)).toBe("invalidToken"); // retired by the owner's own accepted resend — not by the variant
+    expect(await accept(theirs.token)).toBe("ambiguousAccount");
+    expect(await accept(oToken)).toBe("ambiguousAccount");
+    expect(await row(oId)).toEqual({ usedAt: null, acceptedAt: null, revokedAt: null });
+    expect(await row(theirs.id)).toEqual({ usedAt: null, acceptedAt: null, revokedAt: null });
+    // Accounts, passwords, credential versions, memberships and every invitation row: exactly as before.
+    expect(await accountState()).toEqual(before);
   });
 
-  it("two distinct case-variant accounts: an owner resend's settlement never retires the other account's live invitation", async () => {
+  it("case-only duplicate accounts: the Owner's resend is refused before anything is written or sent", async () => {
     const { org, contactEmail, oId } = await approvedOrganization();
     const variant = await caseVariantAccount(contactEmail);
-    const theirs = await invitationFor(org.id, variant.email);
+    const theirs = await invitationFor(org.id, variant.email, { usedAt: new Date(Date.now() - 60_000) }); // legacy-used
+    const invitationsBefore = await prisma.invitation.count({ where: { organizationId: org.id } });
+    sendMock.mockClear();
 
     respondWith("accepted");
-    const resend = await approveOrganization(org.slug, approverId);
-    expect(resend.invitationSettlement).toBe("settled");
-
-    expect((await row(oId)).revokedAt).not.toBeNull();
-    expect(await row(theirs.id)).toEqual({ usedAt: null, acceptedAt: null, revokedAt: null });
-    expect(await accept(theirs.token)).toBe("accepted");
-  });
-
-  it("two distinct case-variant accounts: the other account's legacy-used or accepted row neither blocks nor short-circuits the owner's resend", async () => {
-    const { org, contactEmail } = await approvedOrganization();
-    const variant = await caseVariantAccount(contactEmail);
-    await invitationFor(org.id, variant.email, { usedAt: new Date(Date.now() - 60_000) }); // legacy-used, other account
-
-    respondWith("accepted");
-    expect(await approveOrganization(org.slug, approverId)).toMatchObject({ invitationIssue: "issued", invitationSettlement: "settled" });
+    await expect(approveOrganization(org.slug, approverId)).rejects.toBeInstanceOf(AmbiguousAccountError);
+    expect(sendMock).not.toHaveBeenCalled();
+    expect(await prisma.invitation.count({ where: { organizationId: org.id } })).toBe(invitationsBefore);
+    expect(await row(oId)).toEqual({ usedAt: null, acceptedAt: null, revokedAt: null });
+    expect((await row(theirs.id)).revokedAt).toBeNull();
   });
 
   it("the same recipient (identical stored address): repeated invitations still supersede, and one acceptance retires all the others", async () => {

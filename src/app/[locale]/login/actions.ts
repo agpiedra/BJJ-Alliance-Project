@@ -9,9 +9,10 @@ import { sanitizeCallbackUrl } from "@/lib/callback-url";
 import { landingPathForUser } from "@/lib/auth/landing";
 import { logLoginEvent } from "@/lib/auth/login-throttle";
 import { safeErrorCode } from "@/lib/auth/password-reset-log";
+import { findAccountByEmail } from "@/lib/auth/account-by-email";
 
 const loginSchema = z.object({
-  email: z.string().email(),
+  email: z.string().trim().email(),
   password: z.string().min(1),
 });
 
@@ -49,11 +50,9 @@ export async function login(
     // Next.js redirect. A failure answers like any other refusal, logs only an allow-listed code, and checks no
     // password (docs/LOGIN_THROTTLING_PLAN.md §5).
     try {
-      const user = await prisma.user.findUnique({
-        where: { email: parsed.data.email },
-        select: { id: true },
-      });
-      redirectTarget = `/${locale}${user ? await landingPathForUser(user.id) : "/dashboard"}`;
+      // The same account verifyCredentials will check (account-by-email.ts).
+      const user = await findAccountByEmail(parsed.data.email);
+      redirectTarget = `/${locale}${user.kind === "one" ? await landingPathForUser(user.id) : "/dashboard"}`;
     } catch (error) {
       logLoginEvent({ event: "login.preauth_lookup_failed", error: safeErrorCode(error) });
       return { error: "invalidCredentials" };

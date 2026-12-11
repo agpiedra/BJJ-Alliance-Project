@@ -68,3 +68,60 @@ re-resolve the way sign-in does: one membership → that academy; several → `/
 
 **Not fixed:** normalization itself. That needs a design covering existing mixed-case rows, a case-folded unique index
 or `citext`, login lookup, and merging any existing duplicates. It touches every account path.
+
+### F2 policy (branch `fix/f2-email-normalization`, code only — not merged, not deployed)
+
+One helper, `src/lib/auth/account-by-email.ts`, used by every path in the table above:
+
+1. **Stored canonical.** Signup, academy registration, manual organization creation, approval's placeholder Owner and
+   invitation acceptance store `trim().toLowerCase()`. zod's email rule is ASCII-only, so JavaScript and Postgres
+   lower-casing agree.
+2. **Found case-insensitively and literally** (`lower(email) = lower($1)`, never Prisma's `mode: "insensitive"`, an
+   unescaped ILIKE). Existing mixed-case rows keep working and are NOT rewritten.
+3. **Case-only duplicates are never merged and never picked, on any path.** Not by an exact-case match either.
+   - Approval, manual creation, invitation acceptance and the platform-admin grant refuse with `ambiguousAccount`
+     before writing anything. In the pending-approvals list this shows as a localized sentence, not the code.
+   - Signup answers `emailTaken`. Staff invite already refused (#172).
+   - Sign-in and password reset answer a duplicate exactly like an unknown address: the same `invalidCredentials` /
+     `{ ok: true }`, the same dummy bcrypt compare, no token, no email. So ambiguity does not disclose that the accounts
+     exist. Both holders stay locked out until the owner resolves the duplicate (D-F2-2).
+
+4. **Acceptance retires every other open link to the same mailbox** in the organization (`lower() = lower()`, like
+   removal), not only the exact address. Reproduced first (`staff-promotion.test.ts`, "case-variant sibling link"):
+   the accepted link left a case-variant link live. After the Owner set the person to Student only, that link
+   promoted them again (to DIRECTOR, with an assignment and a second `staff.promote` audit row).
+
+**What this does NOT do: it does not enforce uniqueness.** Normalized writes keep the app's own new rows lower-case. The
+database rule is still the case-sensitive `User_email_key`, so existing mixed-case rows, and every writer that bypasses
+the helper, can still create a case-only duplicate. Those writers include an older app version during a rollout, the
+seed, the build-verification script, the runbook's bootstrap SQL and manual SQL. The app's look-then-write is not
+atomic either. Only a unique index on `lower(email)` closes these gaps: see `docs/F2-EMAIL-UNIQUE-INDEX-PROPOSAL.md`
+(preflight, migration, recovery, all verified on a local scratch database only).
+
+Tests:
+- `tests/integration/email-identity-policy.test.ts`: 15 cases; 13 failed on main `6e79892` before the change.
+- `login-throttle.test.ts` 12b: uniform action and endpoint refusal for duplicates.
+- `invitation-lifecycle.test.ts`: the duplicate cases snapshot accounts, passwords, memberships and invitations before
+  and after.
+- `tests/unit/pending-row-actions.test.tsx`: the localized approval error.
+
+Left as they were:
+- Staff invite keeps its own equivalent query.
+- `Student.email` (contact data) keeps the casing staff type; only signup's unclaimed-student check compares
+  case-insensitively.
+- Approval's own resend and settlement still match the Owner link by EXACT contact address (`sameRecipient`).
+- Operator scripts `scripts/approve-organization.ts` and `scripts/promotion-accounting.ts` keep an exact approver or
+  user lookup. Note that `approve-organization.ts` calls the shared `approveOrganization()`, so it inherits the
+  duplicate refusal: an `AmbiguousAccountError` exits the script with an error, before anything is written.
+
+**Owner decisions (not taken):**
+- **D-F2-1, existing data.** Run preflight P1 (counts only) per environment, with approval, before deciding:
+  `docs/F2-EMAIL-UNIQUE-INDEX-PROPOSAL.md` §2. Staging reported 0 case collisions on 2026-11-23.
+- **D-F2-2, duplicates found.** Resolve each group by hand: which account is the person's, and what happens to the
+  other's memberships and history. Never by script. Until then, both holders cannot sign in or reset.
+- **D-F2-3, rewrite mixed-case rows to lower case?** Not needed for correctness or for the `lower(email)` index. It
+  only matters if a plain unique index or `citext` is chosen instead.
+- **D-F2-4, database enforcement.** The `lower(email)` unique index as proposed (own deploy, after F2 code is live and
+  P1 shows 0 groups). It fails, and blocks every later migration, while any duplicate exists.
+- ~~D-F2-5, the sign-in/reset exception~~: decided by the owner 2026-12-11. No exception; duplicates are refused like
+  an unknown address (above).

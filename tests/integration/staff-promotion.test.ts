@@ -26,7 +26,7 @@ const { inviteStaff, updateStaffMember } = await import("../../src/lib/staff/sta
 const { listStaff } = await import("../../src/lib/staff/list-staff");
 const { deriveAccess } = await import("../../src/lib/auth/derive-access");
 const { verifyCredentials } = await import("../../src/lib/auth/verify-credentials");
-const { hashSecret } = await import("../../src/lib/crypto");
+const { hashSecret, digestLookupSecret, generateRandomToken } = await import("../../src/lib/crypto");
 
 const prisma = getTestPrismaClient();
 
@@ -312,6 +312,42 @@ describe("promoting a student to staff, and back", () => {
       expect(audit.after).toMatchObject({ role: "STUDENT", academyIds: [] });
       // They are no longer on the staff page's roster (students are not managed there).
       expect((await listStaff(org.organizationId)).members.some((m) => m.userId === coach.user.id)).toBe(false);
+    });
+
+    it("REQUIRED (F2): a case-variant sibling link dies with the accepted one — after Student only it cannot promote again", async () => {
+      const org = await newOrganization();
+      const person = await approvedStudent(org, "variant-link");
+      const invited = await invite(org, person.email, "INSTRUCTOR", [org.academyId]);
+      expect(invited, JSON.stringify(invited)).toMatchObject({ ok: true });
+      // A still-open link to the same mailbox in another case. Today's invite refuses a second pending link
+      // case-insensitively, so this is a row from before that rule (or an approval link stored with the contact's casing).
+      const variantToken = generateRandomToken();
+      const variant = await prisma.invitation.create({
+        data: {
+          tokenHash: digestLookupSecret(variantToken, process.env.CODE_PEPPER!),
+          email: person.email.toUpperCase(),
+          organizationId: org.organizationId,
+          role: "DIRECTOR",
+          academyIds: [org.academyId],
+          invitedById: org.ownerId,
+          expiresAt: new Date(Date.now() + 86_400_000),
+        },
+      });
+
+      expect(await accept(tokenOf(invited.invitationLink!))).toEqual({ ok: true });
+      expect(await membershipOf(person.user.id, org.organizationId)).toMatchObject({ role: "INSTRUCTOR" });
+      expect((await prisma.invitation.findUniqueOrThrow({ where: { id: variant.id } })).revokedAt).not.toBeNull();
+
+      actAs(org.ownerId, org.organizationId);
+      const membership = (await membershipOf(person.user.id, org.organizationId))!;
+      expect(await updateStaffMember(org.organizationId, {}, form({ membershipId: membership.id, role: "STUDENT", academyIds: [] }))).toEqual({ ok: true });
+
+      // The Owner's decision stands: the surviving link is dead.
+      expect(await accept(variantToken)).toEqual({ error: "invalidToken" });
+      expect(await membershipOf(person.user.id, org.organizationId)).toMatchObject({ id: membership.id, role: "STUDENT", active: true });
+      expect(await assignmentsOf(person.user.id, org.organizationId)).toEqual([]);
+      expect(await prisma.auditLog.count({ where: { organizationId: org.organizationId, action: "staff.promote" } })).toBe(1);
+      expect(await deriveAccess(person.user.id, org.organizationId)).toEqual(PORTAL_ONLY);
     });
 
     it("REQUIRED: someone with no student record has nothing to keep — refused (noStudentRecord), unchanged; deactivate is the tool for removing them", async () => {

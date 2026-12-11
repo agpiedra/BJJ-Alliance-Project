@@ -76,6 +76,11 @@ vi.mock("@/lib/prisma", async (importOriginal) => {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
       if (prop === "$transaction" && state.faults.reserve) return fail;
+      // The account lookup by address is raw SQL (lib/auth/account-by-email.ts): a user-read fault fails it too.
+      if (prop === "$queryRaw" && state.faults.userRead) {
+        return (strings: TemplateStringsArray, ...values: unknown[]) =>
+          strings.join("").includes('FROM "User"') ? fail() : (value as (...a: unknown[]) => unknown).call(target, strings, ...values);
+      }
       const faultsFor = typeof prop === "string" ? delegateFaults[prop] : undefined;
       if (faultsFor) {
         return new Proxy(value as object, {
@@ -499,7 +504,22 @@ describe("login throttling (docs/LOGIN_THROTTLING_PLAN.md)", () => {
       }
     });
 
-    it("13. reservation failure fails closed: a correct password is refused with the uniform redirect (not `Configuration`); nothing raw is logged", async () => {
+    it("12b. case-only duplicate accounts (F2): even each exact address with its correct password gets the uniform refusal, one dummy compare, no landing leak", async () => {
+      const lower = await makeUser("case-dup");
+      const upper = await prisma.user.create({
+        data: { email: lower.email.toUpperCase(), passwordHash: await hashSecret(PASSWORD), role: "ADMIN" },
+      });
+      userIds.push(upper.id);
+      for (const email of [lower.email, upper.email]) {
+        expect(await actionLogin(email, PASSWORD, uniqueIp())).toEqual({ result: { error: "invalidCredentials" }, redirect: null, sessionCookie: null });
+        expect(await endpointLogin(email, PASSWORD, uniqueIp())).toEqual({ location: UNIFORM_FAILURE, sessionCookie: null });
+        const before = state.compareCalls;
+        expect(await authorize(email, PASSWORD, uniqueIp())).toBeNull();
+        expect(state.compareCalls - before).toBe(1);
+      }
+    });
+
+    it("13. reservation failure fails closed:a correct password is refused with the uniform redirect (not `Configuration`); nothing raw is logged", async () => {
       const user = await makeUser("reserve-fails");
       const ip = uniqueIp();
       state.faults.reserve = true;
