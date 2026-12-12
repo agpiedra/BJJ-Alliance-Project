@@ -8,7 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { digestLookupSecret, hashSecret } from "@/lib/crypto";
 import { requireEnv } from "@/lib/env";
 import { lockOrganizationStaff, syncStaffAssignments, STAFF_ROLES, type StaffMembershipRole } from "@/lib/staff/staff-service";
-import { sameRecipient } from "@/lib/organizations/approve-organization";
+import { findAccountByEmail, normalizeEmail } from "@/lib/auth/account-by-email";
 import type { ActionState } from "@/lib/action-state";
 
 const tokenSchema = z.object({ token: z.string().min(1) });
@@ -59,8 +59,12 @@ export async function acceptInvitation(locale: string, _prevState: ActionState, 
     return { error: "invalidToken" };
   }
 
+  // The account at the invited address in any case (lib/auth/account-by-email.ts). Case-only duplicates are refused
+  // before anything is written: joining either one would be a guess.
+  const match = await findAccountByEmail(invitation.email);
+  if (match.kind === "ambiguous") return { error: "ambiguousAccount" };
   const [existingUser, organization] = await Promise.all([
-    prisma.user.findUnique({ where: { email: invitation.email } }),
+    match.kind === "one" ? prisma.user.findUnique({ where: { id: match.id } }) : null,
     prisma.organization.findUniqueOrThrow({ where: { id: invitation.organizationId }, select: { defaultLocale: true } }),
   ]);
 
@@ -102,18 +106,26 @@ export async function acceptInvitation(locale: string, _prevState: ActionState, 
         data: { usedAt: now, acceptedAt: now },
       });
       if (consumed.count !== 1) throw new InvitationAlreadyConsumed();
-      // Every other outstanding link to this recipient for this organization dies with this acceptance, so no second
-      // link — e.g. both links of a resend whose email outcome was unknown — can repeat the setup. The recipient is the
-      // EXACT stored address (`sameRecipient`): a case-variant address may be a different account, never touched here.
-      await tx.invitation.updateMany({
-        where: { ...sameRecipient(invitation.organizationId, invitation.email), id: { not: invitation.id }, usedAt: null, revokedAt: null },
-        data: { revokedAt: now },
-      });
+      // Every other outstanding link to this MAILBOX for this organization dies with this acceptance, so no second link —
+      // both links of a resend whose email outcome was unknown, or a case-variant link — can repeat the setup. Under F2
+      // a case variant is the same account (or, with case-only duplicates, refused above), so an exact-address match
+      // would leave a live link that could later promote someone the Owner moved back to Student only. LITERAL
+      // comparison (`lower() = lower()`), never Prisma's `mode: "insensitive"` (an unescaped ILIKE), as in removal.
+      const siblings = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "Invitation"
+        WHERE "organizationId" = ${invitation.organizationId} AND lower(email) = lower(${invitation.email})
+          AND id <> ${invitation.id} AND "usedAt" IS NULL AND "revokedAt" IS NULL`;
+      if (siblings.length > 0) {
+        await tx.invitation.updateMany({
+          where: { organizationId: invitation.organizationId, id: { in: siblings.map((row) => row.id) }, usedAt: null, revokedAt: null },
+          data: { revokedAt: now },
+        });
+      }
 
       let userId: string;
       if (!existingUser) {
         const created = await tx.user.create({
-          data: { email: invitation.email, passwordHash: passwordHash!, role: invitation.role, locale: organization.defaultLocale, active: true },
+          data: { email: normalizeEmail(invitation.email), passwordHash: passwordHash!, role: invitation.role, locale: organization.defaultLocale, active: true },
         });
         userId = created.id;
       } else {

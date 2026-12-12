@@ -192,11 +192,11 @@ describe("Approve in the pending queue", () => {
     expect(screen.getByTestId("invitation-feedback-email").textContent).toBe(`${en.email.rejected} ${en.settlement.withdrawn}`);
   });
 
-  it("an action error is shown exactly as before, with no outcome notice", async () => {
+  it("an action error is shown as its localized sentence (F2: no longer the raw code), with no outcome notice", async () => {
     approve.mockResolvedValue({ error: "notApprovable" });
     render(page(row("org-2")));
     fireEvent.click(screen.getByRole("button", { name: enMessages.platform.organizations.pending.rowActions.approve }));
-    await screen.findByText("notApprovable");
+    await screen.findByText(enMessages.platform.organizations.pending.rowActions.notApprovable);
     expect(screen.queryByTestId("invitation-feedback")).toBeNull();
   });
 });

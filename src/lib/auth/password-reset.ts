@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/prisma";
+import { findAccountByEmail } from "@/lib/auth/account-by-email";
 import { digestLookupSecret, generateRandomToken, hashSecret } from "@/lib/crypto";
 import { requireEnv } from "@/lib/env";
 import { PLATFORM_NAME } from "@/lib/platform";
@@ -41,7 +42,9 @@ export async function requestPasswordResetCore(input: { email: string; locale: R
 
   let user: { id: string } | null;
   try {
-    user = await prisma.user.findUnique({ where: { email: input.email }, select: { id: true } });
+    // Case-insensitive; case-only duplicates get the same silent no-op as an unknown address (account-by-email.ts).
+    const match = await findAccountByEmail(input.email);
+    user = match.kind === "one" ? { id: match.id } : null;
   } catch (error) {
     logPasswordResetEvent({ event: "password_reset.lookup_failed", error: safeErrorCode(error) });
     return;

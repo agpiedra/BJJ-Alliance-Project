@@ -93,7 +93,8 @@
       "joinedBodySignedIn": "Ya iniciaste sesión. Abre la app para empezar.",
       "openApp": "Abrir la app",
       "signIn": "Iniciar sesión",
-      "invalidPassword": "Tu contraseña necesita al menos 8 caracteres."
+      "invalidPassword": "Tu contraseña necesita al menos 8 caracteres.",
+      "ambiguousAccount": "Hay más de una cuenta con esta dirección escrita con distintas mayúsculas, así que no podemos saber cuál usar. Contacta a soporte."
     },
     "orgUnavailable": {
       "heading": "Organización no disponible",
@@ -2545,7 +2546,12 @@
           "confirmReject": "Confirmar rechazo",
           "cancel": "Cancelar",
           "rejectNotePlaceholder": "Motivo del rechazo (nota interna)",
-          "noteRequired": "Se requiere un motivo para rechazar."
+          "noteRequired": "Se requiere un motivo para rechazar.",
+          "notFound": "No se encontró esta organización. Recarga la página.",
+          "notApprovable": "Esta organización ya no se puede aprobar. Recarga la página.",
+          "notPending": "Esta organización ya no está pendiente. Recarga la página.",
+          "ambiguousAccount": "No se aprobó: hay más de una cuenta con el correo de contacto escrito con distintas mayúsculas. Resuelve primero las cuentas duplicadas; no se cambió nada.",
+          "unexpectedError": "Algo salió mal. Recarga la página e inténtalo de nuevo."
         }
       },
       "new": {
@@ -2574,7 +2580,8 @@
         },
         "errors": {
           "invalid": "Revisa los campos marcados.",
-          "slugTaken": "Ese slug de URL ya está en uso."
+          "slugTaken": "Ese slug de URL ya está en uso.",
+          "ambiguousAccount": "Hay más de una cuenta con la dirección del director escrita con distintas mayúsculas. Resuelve el duplicado primero; no se creó nada."
         },
         "submit": "Crear academia"
       },
@@ -2676,7 +2683,8 @@
         "submit": "Otorgar",
         "errors": {
           "userNotFound": "No existe ningún usuario con ese correo.",
-          "alreadyGranted": "Ese usuario ya es administrador de plataforma."
+          "alreadyGranted": "Ese usuario ya es administrador de plataforma.",
+          "ambiguousAccount": "Hay más de una cuenta con esta dirección escrita con distintas mayúsculas. Resuelve el duplicado antes de dar acceso."
         }
       },
       "list": {

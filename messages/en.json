@@ -93,7 +93,8 @@
       "joinedBodySignedIn": "You are already signed in. Open the app to get started.",
       "openApp": "Open the app",
       "signIn": "Sign in",
-      "invalidPassword": "Your password needs at least 8 characters."
+      "invalidPassword": "Your password needs at least 8 characters.",
+      "ambiguousAccount": "More than one account uses this address with different capital letters, so we can't tell which one to use. Contact support."
     },
     "orgUnavailable": {
       "heading": "Organization unavailable",
@@ -2545,7 +2546,12 @@
           "confirmReject": "Confirm rejection",
           "cancel": "Cancel",
           "rejectNotePlaceholder": "Reason for rejection (internal note)",
-          "noteRequired": "A reason is required to reject."
+          "noteRequired": "A reason is required to reject.",
+          "notFound": "This organization could not be found. Refresh the page.",
+          "notApprovable": "This organization can no longer be approved. Refresh the page.",
+          "notPending": "This organization is no longer pending. Refresh the page.",
+          "ambiguousAccount": "Not approved: more than one account uses the contact email with different capital letters. Resolve the duplicate accounts first; nothing was changed.",
+          "unexpectedError": "Something went wrong. Refresh the page and try again."
         }
       },
       "new": {
@@ -2574,7 +2580,8 @@
         },
         "errors": {
           "invalid": "Please check the highlighted fields.",
-          "slugTaken": "That URL slug is already taken."
+          "slugTaken": "That URL slug is already taken.",
+          "ambiguousAccount": "More than one account uses the director's address with different capital letters. Resolve the duplicate first; nothing was created."
         },
         "submit": "Create organization"
       },
@@ -2676,7 +2683,8 @@
         "submit": "Grant",
         "errors": {
           "userNotFound": "No user exists with that email.",
-          "alreadyGranted": "That user is already a platform admin."
+          "alreadyGranted": "That user is already a platform admin.",
+          "ambiguousAccount": "More than one account uses this address with different capital letters. Resolve the duplicate before granting access."
         }
       },
       "list": {

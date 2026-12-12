@@ -7,6 +7,7 @@ import { formDataToObject } from "@/lib/form-data";
 import { CURRENCIES } from "@/lib/payments/format-money";
 import { seedOrganizationDefaults } from "@/lib/organizations/seed-defaults";
 import { approveOrganization } from "@/lib/organizations/approve-organization";
+import { findAccountByEmail } from "@/lib/auth/account-by-email";
 import { invitationReportOf, type InvitationReport } from "@/lib/organizations/invitation-feedback";
 import type { ActionState } from "@/lib/action-state";
 
@@ -27,7 +28,8 @@ const manualCreationSchema = z.strictObject({
     .regex(/^[a-z0-9-]+$/, "slugFormat"),
   country: z.string().min(1).max(100),
   city: z.string().min(1).max(100),
-  directorEmail: z.string().email(),
+  // Stored canonical (lib/auth/account-by-email.ts).
+  directorEmail: z.string().trim().toLowerCase().email(),
   contactName: z.string().min(1).max(200),
   contactPhone: z.string().min(1).max(50),
   studentCountBand: z.string().min(1).max(50),
@@ -70,6 +72,10 @@ export async function createOrganizationManually(
   const existingSlug = await prisma.organization.findUnique({ where: { slug: data.desiredSlug }, select: { id: true } });
   if (existingSlug) {
     return { error: "slugTaken", slugTaken: true, fieldErrors: { desiredSlug: ["slugTaken"] } };
+  }
+  // Checked before the organization is created: approval below would refuse case-only duplicate accounts only after.
+  if ((await findAccountByEmail(data.directorEmail)).kind === "ambiguous") {
+    return { error: "ambiguousAccount" };
   }
 
   const organization = await prisma.$transaction(async (tx) => {

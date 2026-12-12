@@ -5,6 +5,7 @@ import { sendTransactionalEmail, type EmailSendOutcome } from "@/lib/email/send-
 import { ensureDefaultPlan } from "@/lib/payments/ensure-default-plan";
 import { lockOrganizationStaff } from "@/lib/staff/staff-service";
 import { Role } from "@/generated/prisma/client";
+import { findAccountByEmail, normalizeEmail } from "@/lib/auth/account-by-email";
 
 const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -15,11 +16,19 @@ export class OrganizationNotApprovableError extends Error {
   }
 }
 
+/** The address belongs to more than one account that differ only by case: which one is meant cannot be known. */
+export class AmbiguousAccountError extends Error {
+  constructor() {
+    super("More than one account uses this address with different letter case — refusing to pick one.");
+    this.name = "AmbiguousAccountError";
+  }
+}
+
 /**
- * One invitation recipient = one organization + one EXACT stored address — the same identity acceptInvitation resolves
- * (`User.email` is unique case-sensitively, and acceptance looks the account up exactly), so two addresses that differ
- * only by case may be two distinct accounts and must never block, settle or revoke each other's invitations. Issue,
- * settlement, the legacy diagnostic and acceptance's sibling revocation all match recipients this way.
+ * One invitation recipient = one organization + one EXACT stored address. Issue, settlement, the legacy diagnostic and
+ * acceptance's sibling revocation all match recipients this way. Approval always addresses the organization's one
+ * stored `contactEmail`, so exact matching finds every invitation it issued; acceptance resolves the ACCOUNT
+ * case-insensitively (lib/auth/account-by-email.ts) and refuses case-only duplicates.
  */
 export function sameRecipient(organizationId: string, email: string) {
   return { organizationId, email };
@@ -90,6 +99,9 @@ export async function approveOrganization(
   if (!organization.contactEmail) {
     throw new Error(`Organization "${orgSlug}" has no contactEmail to invite — cannot approve.`);
   }
+  // Resolved BEFORE anything is written: case-only duplicate accounts refuse the approval with the organization untouched.
+  const ownerMatch = await findAccountByEmail(organization.contactEmail);
+  if (ownerMatch.kind === "ambiguous") throw new AmbiguousAccountError();
 
   if (organization.status === "PENDING") {
     await prisma.organization.update({
@@ -156,11 +168,12 @@ export async function approveOrganization(
   // owner-only gates. It stayed invisible because Alliance is seeded (see
   // tests/integration/approved-owner-scope.test.ts and revision 33 of
   // docs/MULTI_ACADEMY_AND_KIDS_BELTS.md).
-  let owner = await prisma.user.findUnique({ where: { email: organization.contactEmail } });
+  // The account at this address in any case (resolved above); a new one is stored canonical.
+  let owner = ownerMatch.kind === "one" ? await prisma.user.findUnique({ where: { id: ownerMatch.id } }) : null;
   if (!owner) {
     owner = await prisma.user.create({
       data: {
-        email: organization.contactEmail,
+        email: normalizeEmail(organization.contactEmail),
         passwordHash: await hashSecret(generateRandomToken()),
         role: Role.ADMIN,
         active: false,

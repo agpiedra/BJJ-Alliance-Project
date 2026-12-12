@@ -37,6 +37,13 @@ vi.mock("@/lib/prisma", async (importOriginal) => {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
       if (prop === "user") return failingDelegate(value as object, () => failUserLookup, "plain");
+      // The account lookup by address is raw SQL (lib/auth/account-by-email.ts).
+      if (prop === "$queryRaw" && failUserLookup) {
+        return (strings: TemplateStringsArray, ...values: unknown[]) =>
+          strings.join("").includes('FROM "User"')
+            ? Promise.reject(syntheticError("plain"))
+            : (value as (...a: unknown[]) => unknown).call(target, strings, ...values);
+      }
       if (prop === "passwordResetToken") return failingDelegate(value as object, () => failTokenLookup, "prisma");
       return typeof value === "function" ? (value as (...a: unknown[]) => unknown).bind(target) : value;
     },

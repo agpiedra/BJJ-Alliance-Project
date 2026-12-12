@@ -557,3 +557,59 @@ describe("the link panel's usable set comes from listStaff's own data", () => {
     expect(usable).toContain(fresh.id);
   });
 });
+
+/**
+ * F2 follow-up: the Owner's Resend applied no account check, so with case-only duplicate accounts it issued and mailed a
+ * new link that acceptance then always refused. It now refuses first, with the same lower(email) check acceptance and
+ * inviting use (findAccountByEmail), before any invitation row, audit row or email.
+ */
+describe("F2: Resend and case-only duplicate accounts", () => {
+  const PASSWORD = "Staff-resend-existing-1";
+
+  it("REQUIRED: refused with ambiguousAccount — every invitation row and audit row unchanged, no email sent", async () => {
+    const { org, context, academyA } = await organization();
+    const address = invitee("dup");
+    const p = await invite(context, address, "INSTRUCTOR", [academyA]);
+    // Two accounts that differ only in letter case, created after the invitation (as legacy rows would exist).
+    const upper = address.toUpperCase();
+    emails.push(upper);
+    await prisma.user.create({ data: { email: address, passwordHash: await hashSecret(PASSWORD), role: "STUDENT", active: true } });
+    await prisma.user.create({ data: { email: upper, passwordHash: await hashSecret(PASSWORD), role: "STUDENT", active: true } });
+
+    const snapshot = async () => ({
+      invitations: await prisma.invitation.findMany({ where: { organizationId: org.id }, orderBy: { id: "asc" } }),
+      audit: await prisma.auditLog.findMany({ where: { organizationId: org.id }, orderBy: { id: "asc" } }),
+    });
+    const before = await snapshot();
+    respondWith("accepted");
+
+    expect(await resendStaffInvitation(context, p.id)).toEqual({ error: "ambiguousAccount" });
+    expect(sendMock).not.toHaveBeenCalled();
+    expect(await snapshot()).toEqual(before);
+    expect(await isLive(p.id)).toBe(true);
+  });
+
+  it("REQUIRED: a uniquely matched mixed-case account still gets a resend — to its own address, joining with its password kept", async () => {
+    const { org, context, academyA } = await organization();
+    const lower = invitee("mixed");
+    const stored = lower.replace(/^staff-resend-mixed/, "Staff-Resend-MIXED");
+    emails.push(stored);
+    const user = await prisma.user.create({ data: { email: stored, passwordHash: await hashSecret(PASSWORD), role: "STUDENT", active: true } });
+    const p = await invite(context, lower, "INSTRUCTOR", [academyA]);
+    expect((await row(p.id)).email).toBe(stored); // the invitation carries the account's own casing
+
+    respondWith("accepted");
+    const result = ok(await resendStaffInvitation(context, p.id));
+    expect(result).toMatchObject({ emailOutcome: "accepted", settlement: "settled" });
+    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(sendMock.mock.calls[0][0]).toBe(stored);
+    const newToken = sentToken(0);
+    expect(await isLive(p.id)).toBe(false);
+    expect(await auditRows(org.id, "staff.invitationResend")).toHaveLength(1);
+
+    expect(await accept(newToken)).toBe("accepted");
+    const after = await prisma.user.findUniqueOrThrow({ where: { id: user.id } });
+    expect(after).toMatchObject({ email: stored, passwordHash: user.passwordHash });
+    expect(await prisma.organizationMembership.findUniqueOrThrow({ where: { userId_organizationId: { userId: user.id, organizationId: org.id } } })).toMatchObject({ role: "INSTRUCTOR", active: true });
+  });
+});

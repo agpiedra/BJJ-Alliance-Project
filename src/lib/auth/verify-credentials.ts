@@ -1,5 +1,6 @@
 import bcrypt from "bcryptjs";
 import { prisma } from "@/lib/prisma";
+import { findAccountByEmail } from "@/lib/auth/account-by-email";
 
 /** bcrypt cost 12 (the cost hashSecret uses) of a discarded random value; nothing can verify against it. */
 const DUMMY_PASSWORD_HASH = "$2b$12$vVLs73l3HsLF/yYiIxchbeNa5IZlxhKAKZ0KoqVKLguLVstDxTiVC";
@@ -20,8 +21,10 @@ export async function verifyCredentials(
   email: string,
   password: string,
 ): Promise<VerifiedUser | null> {
-  const user = await prisma.user.findUnique({
-    where: { email },
+  // Case-insensitive; case-only duplicates are refused like an unknown address, dummy compare included (account-by-email.ts).
+  const match = await findAccountByEmail(email);
+  const user = match.kind !== "one" ? null : await prisma.user.findUnique({
+    where: { id: match.id },
     select: { id: true, email: true, active: true, passwordHash: true, credentialsVersion: true },
   });
   if (!user || !user.active) {

@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { ActionState } from "@/lib/action-state";
 import { requestPasswordResetCore } from "@/lib/auth/password-reset";
 
-const schema = z.object({ email: z.string().email() });
+const schema = z.object({ email: z.string().trim().email() });
 
 /**
  * docs/PASSWORD_RECOVERY_PLAN.md (rev 2). Returns `{ ok: true }` for EVERY well-formed address — unknown, inactive,
