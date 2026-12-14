@@ -47,8 +47,10 @@ hosted approval. Its pins are for staging only; another environment needs its ow
 safeguards:
 
 - **Two kinds of check.** *Field-format validation* checks that every value read from the database has the expected
-  form (for example a database name of safe characters, a numeric version, an md5 fingerprint component). It runs on
-  every field before anything from the database is printed; a malformed value stops the run without being echoed.
+  form (for example a database name of safe characters, a numeric version, an md5 fingerprint component). It runs in
+  two stages, each before what it covers is printed: first all metadata fields (identity, migrations, fingerprints,
+  index flags, locale), then, after the metadata checks below have passed, the user aggregate counts (each a plain
+  number, and consistent with each other). A malformed value stops the run without being echoed.
   *Identity-pin comparison* then compares the validated values with the pinned staging values: database name,
   project marker, read-only transaction, server version, UTF8 encoding, applied migrations (count, none unfinished,
   latest name) and the schema fingerprint.
@@ -106,8 +108,8 @@ How to read it:
 |---|---|
 | `duplicate_groups` | Must be **0**, but 0 alone does not permit the migration (see the gate below). Above 0 the verdict is `BLOCKED`: resolution goes through D-F2-2, and P2 needs its own approval. Checked before the two review counts. |
 | `mixed_case_rows` | Information only. These rows work under F2 and do not block the index. |
-| `untrimmed_rows` | Must be **0**. Above 0 the verdict is `REVIEW` and the migration is blocked. Such a row cannot be found by the app (input is trimmed, the row is not). |
-| `non_ascii_rows` | Must be **0**. Above 0 the verdict is `REVIEW` and the migration is blocked: Postgres `lower()` and JavaScript `toLowerCase()` may disagree on those rows. |
+| `untrimmed_rows` | Must be **0**. Above 0, when no higher-priority STOP or `BLOCKED` condition exists, the verdict is `REVIEW` and the migration is blocked. Such a row cannot be found by the app (input is trimmed, the row is not). |
+| `non_ascii_rows` | Must be **0**. Above 0, when no higher-priority STOP or `BLOCKED` condition exists, the verdict is `REVIEW` and the migration is blocked: Postgres `lower()` and JavaScript `toLowerCase()` may disagree on those rows. |
 | `index_present` / `index_valid` | Before the migration both 0. After it both 1. `index_present = 1` with `index_valid = 0` is an invalid or wrong index, dropped by hand only under its own approval. |
 | locale | `lower()` follows the email column's collation (normally the database default). Encoding must be UTF8. Only reviewed locales continue (libc `C`, `POSIX`, `C.UTF-8`, `en_XX.UTF-8`; builtin `C`, `C.UTF-8`; ICU `und`, `root`, `en*`) with the column on the `default` collation. Under ICU `tr-TR`, for example, `lower('I')` is `ı`, so anything else is stopped for review. |
 
