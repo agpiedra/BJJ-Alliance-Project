@@ -1,8 +1,10 @@
 # F2 follow-up: collision preflight and a `lower(email)` unique index — PROPOSAL
 
-Status: **proposal only.** Nothing here has been run against staging or production. No migration file exists in
-`prisma/migrations`. Nothing is approved. Hosted discovery, rewriting users, merging duplicates and applying any hosted
-migration each need the owner's explicit approval (decisions D-F2-1..4 in `docs/STAFF_REMOVAL_FOLLOWUPS.md`).
+Status: **proposal; the migration is not approved.** The P1 preflight (§2) exists as an owner-side pinned script, rev 3,
+which was validated offline and accepted by the owner on 2026-12-14. That acceptance covers the offline validation only.
+Nothing here has been run against staging or production, and no migration file exists in `prisma/migrations`. Each of
+these still needs its own explicit owner approval: any hosted P1 run, P2, any data correction (rewriting or merging
+users), and creating or applying the migration (decisions D-F2-1..4 in `docs/STAFF_REMOVAL_FOLLOWUPS.md`).
 
 ## 1. Why the F2 code change is not enough
 
@@ -28,16 +30,35 @@ Only a database constraint closes these gaps: a unique expression index on `lowe
 
 ## 2. Preflight (read-only), per environment, run by the owner
 
-Run against one environment at a time, with the owner's approval for that environment. Both queries only read.
+Run against one environment at a time, with the owner's approval for that environment. Every query here only reads.
 
 **Not the same check as the existing collision-count script.** `staging-1c5769c-email-case-collisions.ps1` (owner-side tooling,
 kept outside this repository)
 (owner-approved for staging 2026-11-23, and reused as the duplicate gate of the F2 staging deploy package, where it is also
 labelled "P1") prints only two numbers: case-insensitive duplicate groups and the accounts in them. It does **not** report
 mixed-case, untrimmed or non-ASCII rows, and it does **not** check whether `User_email_lower_key` exists. It is enough to
-gate the F2 code deploy (0 groups); it is not this proposal's P1, which has no pinned script yet and is unapproved.
+gate the F2 code deploy (0 groups); it is not this proposal's P1, which has its own pinned
+script (offline validated 2026-12-14; no hosted run approved).
 
-**P1: counts only, no addresses in the output.**
+**P1: counts only, no addresses in the output.** Corrected 2026-12-14 (owner-approved). An earlier draft of this query
+counted the index through `pg_indexes` (no schema, no validity), detected untrimmed rows with `btrim()` (spaces only) and
+ignored the locale. The queries below are run by a pinned owner-side script, kept outside this repository, with no
+hosted approval. Its safeguards:
+
+- **Identity first.** Before any count is printed it confirms the target database (project marker, server version, a
+  read-only transaction), the applied migrations and a schema fingerprint against values pinned for that environment.
+  Every field read from the database is validated before it is printed; a malformed or unexpected value stops the run
+  without being echoed.
+- **Fingerprint and index agree.** Each fingerprint component is checked, not only the aggregate. With the target index
+  absent, the fingerprints taken with and without index objects must agree completely; an existing, invalid or
+  unexpected index stops the run.
+- **Locale.** Encoding, locale provider, locale and the email column's collation must be on the reviewed list below.
+- **Privacy.** It outputs counts and the locale name only, never an address, never server error text. It loads no
+  `.env` file and writes no file.
+- **One verdict, by precedence:** STOP (identity, fingerprint, index, locale, connection, unexpected output) before
+  `BLOCKED` (duplicate groups) before `REVIEW` (untrimmed or non-ASCII rows) before `CLEAR-FOR-INDEX`. Only
+  `CLEAR-FOR-INDEX` permits the migration.
+- **Before only.** Its after-migration mode stays disabled for hosted use until the real migration exists and is pinned.
 
 ```sql
 SELECT
@@ -45,22 +66,50 @@ SELECT
   (SELECT count(*) FROM (SELECT 1 FROM "User" GROUP BY lower(email) HAVING count(*) > 1) g) AS duplicate_groups,
   (SELECT coalesce(sum(n), 0) FROM (SELECT count(*) AS n FROM "User" GROUP BY lower(email) HAVING count(*) > 1) g) AS rows_in_duplicate_groups,
   (SELECT count(*) FROM "User" WHERE email <> lower(email)) AS mixed_case_rows,
-  (SELECT count(*) FROM "User" WHERE email <> btrim(email)) AS untrimmed_rows,
-  (SELECT count(*) FROM "User" WHERE email ~ '[^[:ascii:]]') AS non_ascii_rows,
-  (SELECT count(*) FROM pg_indexes WHERE tablename = 'User' AND indexname = 'User_email_lower_key') AS index_present;
+  -- every character JavaScript trim() removes, not only U+0020 (btrim)
+  (SELECT count(*) FROM "User" WHERE email ~ E'^[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]|[\\u0009-\\u000D\\u0020\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]$') AS untrimmed_rows,
+  (SELECT count(*) FROM "User" WHERE email ~ E'[^\\u0001-\\u007F]') AS non_ascii_rows;
+
+-- The target index, from the catalog (schema-qualified; a failed CREATE INDEX CONCURRENTLY leaves an INVALID index)
+SELECT count(*) AS index_present,
+       count(*) FILTER (WHERE i.indrelid = to_regclass('public."User"') AND i.indisunique AND NOT i.indisexclusion
+                          AND i.indisvalid AND i.indisready AND i.indislive AND i.indpred IS NULL
+                          AND i.indnatts = 1 AND i.indnkeyatts = 1 AND i.indkey[0] = 0 AND am.amname = 'btree'
+                          AND pg_get_expr(i.indexprs, i.indrelid) = 'lower(email)' AND coalesce(oc.opcdefault, false)
+                          AND i.indcollation[0] = (SELECT oid FROM pg_collation WHERE collname = 'default' AND collnamespace = 'pg_catalog'::regnamespace)) AS index_valid
+FROM pg_class c
+JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'
+JOIN pg_index i ON i.indexrelid = c.oid
+JOIN pg_am am ON am.oid = c.relam
+LEFT JOIN pg_opclass oc ON oc.oid = i.indclass[0]
+WHERE c.relname = 'User_email_lower_key';
+
+-- The case-mapping locale lower() uses (not user data)
+SELECT pg_encoding_to_char(d.encoding) AS encoding, d.datlocprovider AS provider, d.datctype AS ctype, d.datlocale AS locale,
+       (SELECT co.collname FROM pg_attribute a JOIN pg_collation co ON co.oid = a.attcollation
+         WHERE a.attrelid = to_regclass('public."User"') AND a.attname = 'email') AS email_collation
+FROM pg_database d WHERE d.datname = current_database();
 ```
 
 How to read it:
 
 | Column | Gate |
 |---|---|
-| `duplicate_groups` | Must be **0** before the migration. Otherwise go to P2 and D-F2-2. |
+| `duplicate_groups` | Must be **0**, but 0 alone does not permit the migration (see the gate below). Above 0 the verdict is `BLOCKED`: resolution goes through D-F2-2, and P2 needs its own approval. Checked before the two review counts. |
 | `mixed_case_rows` | Information only. These rows work under F2 and do not block the index. |
-| `untrimmed_rows` | Should be 0. Such a row cannot be found by the app (input is trimmed, the row is not). Report it before going on. |
-| `non_ascii_rows` | Should be 0. If not, check that Postgres `lower()` under the database's `LC_CTYPE` gives the same result as the app's `toLowerCase()` for those rows. |
-| `index_present` | 0 before the migration, 1 after. |
+| `untrimmed_rows` | Must be 0, or the migration is **blocked pending explicit manual review** by the owner. Such a row cannot be found by the app (input is trimmed, the row is not). |
+| `non_ascii_rows` | Must be 0, or the migration is **blocked pending explicit manual review**: Postgres `lower()` and JavaScript `toLowerCase()` may disagree on those rows. |
+| `index_present` / `index_valid` | Before the migration both 0. After it both 1. `index_present = 1` with `index_valid = 0` is an invalid or wrong index, dropped by hand only under its own approval. |
+| locale | `lower()` follows the email column's collation (normally the database default). Encoding must be UTF8. Only reviewed locales continue (libc `C`, `POSIX`, `C.UTF-8`, `en_XX.UTF-8`; builtin `C`, `C.UTF-8`; ICU `und`, `root`, `en*`) with the column on the `default` collation. Under ICU `tr-TR`, for example, `lower('I')` is `ı`, so anything else is stopped for review. |
 
-**P2: only if `duplicate_groups > 0`.** One row per account in a group, to support the manual resolution (D-F2-2).
+**Migration gate.** The migration may be applied only when P1 returns `CLEAR-FOR-INDEX` inside the separately approved
+migration session. That verdict requires all of: identity, migrations and fingerprint match their pins; the target
+index is absent; the locale is on the reviewed list; `duplicate_groups = 0`; and `untrimmed_rows = 0` and
+`non_ascii_rows = 0`, or the owner's explicit manual review of those rows is recorded. A P1 run outside that session is
+information only and never replaces it.
+
+**P2: only if `duplicate_groups > 0`, and only with its own owner approval.** One row per account in a group, to
+support the manual resolution (D-F2-2).
 The output contains addresses. Keep it out of tickets, chats and logs.
 
 ```sql
@@ -73,21 +122,23 @@ ORDER BY 1, u."createdAt", u.id;
 ```
 
 Resolution is by hand, one group at a time, decided by the owner. Never by script, never "keep the oldest". This
-follows the same pattern as `docs/MULTI_ACADEMY_AND_KIDS_BELTS.md`: re-run P1 until `duplicate_groups = 0`, then
-migrate.
+follows the same pattern as `docs/MULTI_ACADEMY_AND_KIDS_BELTS.md`: after the corrections, the migration still waits for
+the migration gate above (`CLEAR-FOR-INDEX` in the approved migration session).
 
 ## 3. The migration (proposed; not created)
 
 `prisma/migrations/<timestamp>_user_email_lower_unique/migration.sql`:
 
 ```sql
--- F2: one account per address, whatever its case. Fails if any case-only duplicate exists (run the preflight first).
+-- F2: one account per address, whatever its case. Fails if any case-only duplicate exists. Apply only after P1 returns
+-- CLEAR-FOR-INDEX in the same approved migration session.
 -- Plain CREATE UNIQUE INDEX: blocks writes to "User" while it builds (sign-up, acceptance, password changes, the
 -- sign-in bookkeeping in sign-in-jwt-callback.ts); expected to be brief on a table this size. Reads are not blocked.
 CREATE UNIQUE INDEX "User_email_lower_key" ON "User" (lower("email"));
 ```
 
-- **Ship it alone,** in its own deploy, after the F2 code is live and P1 shows `duplicate_groups = 0`. A failed migration
+- **Ship it alone,** in its own deploy, after the F2 code is live and only when P1 returns `CLEAR-FOR-INDEX` inside the
+  approved migration session (§2, migration gate). A failed migration
   blocks **every** later migration (verified below), so it must not ride along with unrelated schema work.
 - **`CONCURRENTLY`** should be possible: Prisma's docs say Migrate does not wrap PostgreSQL migrations in a transaction (not tried here). A failed concurrent
   build, however, leaves an `INVALID` index that must be dropped by hand before a retry. Not recommended unless P1
