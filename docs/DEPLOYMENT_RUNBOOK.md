@@ -73,8 +73,12 @@ together.
 3. **Create the Vercel project**, connect the GitHub repo, confirm its function region is
    `iad1`.
 4. **Set every production environment variable before the first deploy.** Cross-checked
-   against every `requireEnv`/`process.env` read in the codebase (re-verified for this
-   runbook, nothing new since Phase 7's own audit): `README.md`'s table is complete. Three
+   against every `requireEnv`/`process.env` read in the codebase (re-verified 2026-12-14 at
+   `1df0dcc`): `README.md`'s table lists every variable with whether it is required,
+   conditional or optional, including the email-policy, digest-switch and heartbeat variables.
+   Production-specific: `EMAIL_DELIVERY_MODE=unrestricted` with `EMAIL_RECIPIENT_ALLOWLIST`
+   **absent** (step 1); `WEEKLY_DIGEST_ENABLED` only by its own approved step; the seven
+   `HEALTHCHECK_*` URLs per "1a" below, Production scope only. Three
    values need to be set specifically, not just "some Supabase URL":
    - `DATABASE_URL` — the **pooled** connection string (port 6543), exactly as Supabase gives
      it. **Nothing TLS-related and no `?pgbouncer=true` in it**: the app refuses a URL that
@@ -724,7 +728,10 @@ itself are **not part of this codebase** — do this once, at deploy time, as a 
 manual step:
 
 1. Create a free Healthchecks.io account (or use an existing team one).
-2. Create **one** check for the job, with its schedule set to the EXACT cron
+2. Create **one** check for the weekly digest **only if the digest is enabled** in that environment
+   (`WEEKLY_DIGEST_ENABLED=true`): a disabled digest does no work and sends no heartbeat, so its check would go Down every
+   week. `HEALTHCHECK_DIGEST_URL` is therefore conditional, not required. (Monthly generation and the urgent monitor have
+   their own six checks, below.) Set the schedule to the EXACT cron
    expression `vercel.json` already uses (Healthchecks.io accepts a cron schedule directly —
    paste it verbatim, don't re-derive it by hand):
    | Job | Cron schedule (paste into Healthchecks.io) | Grace period |
@@ -750,20 +757,23 @@ nothing is blocked on Healthchecks.io existing — but `heartbeatStatus` reads
 `"not_configured"` instead of `"ok"`/`"failed"`, visible on the same `/api/health/jobs`
 endpoint, so the gap is a fact you can see, not a silent assumption.
 
-**The monthly-generation job (G2b) — built, NOT scheduled.** `GET /api/cron/monthly-generation` exists,
-and `monthly-generation` is a registered job, but `vercel.json` has **no** entry for it until the schedule
-(owner decision D5) is approved. Until then:
-- **Nothing calls it.** Vercel never invokes it; only a request carrying `CRON_SECRET` would. Do **not** add its
-  `vercel.json` entry, create its Healthchecks.io check or call it on a hosted environment as part of a deploy.
-  Scheduling, hosted execution and activation (stage 9) are separate, unapproved steps.
-- **Health shows it as unscheduled.** `/api/health/jobs` reports it with `scheduled: false` and `stale: false`, so an
-  unscheduled job never turns health red; a stuck run still does. `/platform/monitoring` shows **Not scheduled**.
-- **The readiness screen keeps check 10 failing.** Check 10 ("Monthly charges scheduled") lists **Not scheduled** and
-  **never ran**, so `ready` stays false.
+**The monthly-generation job (G2b) — defined in `vercel.json` since D5 (#166, `05e454b`).** `vercel.json` defines
+`/api/cron/monthly-generation` at `0 */3 * * *` (UTC) and the urgent monitor at `7,22,37,52 * * * *`, next to the weekly
+digest. Two different facts, never to be confused:
+- **Defined** = the entry is in `vercel.json` in the deployed commit. `/api/health/jobs` and the readiness screen call a job
+  `scheduled` when it is **defined** (`resolveJobSchedule`): it says nothing about whether the hosted project runs it.
+- **Enabled** = the hosted Vercel project has crons turned on. That is a project setting, not code, and not visible to the
+  app. Enabling runs **every** defined entry. Each environment's enable/disable is its own approved step, recorded in that
+  environment's evidence; this runbook does not decide it.
+- **Defined but not yet run** (new environment, or crons disabled): `/api/health/jobs` reports `monthly-generation`
+  `stale: true` and `ok: false` until its first run — the intended "scheduled but not running" signal (see "D5" above).
+  The readiness screen's check 10 ("Monthly charges scheduled") fails with **never ran** until a run finishes, and with
+  `heartbeatNotOk` / `alertChecksNotConfigured` until the four checks below are configured.
+- Hosted execution and dues activation (stage 9) remain separate, approved steps.
 
-**When D5 is approved** (a later, separate change), do these together:
-1. Add the `vercel.json` entry and its `STALE_AFTER_HOURS` value in the same change. A unit test fails if one lands without
-   the other.
+**Setting up its monitoring** (the `vercel.json` entry and its `STALE_AFTER_HOURS` value already landed together in D5;
+a unit test fails if one exists without the other):
+1. (Done in D5: the `vercel.json` entry and `STALE_AFTER_HOURS`.)
 2. Create its **four** Healthchecks.io checks and set their URLs for **Production only** (Sensitive). One existing variable
    and three new ones (docs/dues/MONTHLY-GENERATION-ALERTING-PLAN.md §2):
 

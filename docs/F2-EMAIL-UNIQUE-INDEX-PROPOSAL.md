@@ -30,6 +30,13 @@ Only a database constraint closes these gaps: a unique expression index on `lowe
 
 Run against one environment at a time, with the owner's approval for that environment. Both queries only read.
 
+**Not the same check as the existing collision-count script.** `staging-1c5769c-email-case-collisions.ps1` (owner-side tooling,
+kept outside this repository)
+(owner-approved for staging 2026-11-23, and reused as the duplicate gate of the F2 staging deploy package, where it is also
+labelled "P1") prints only two numbers: case-insensitive duplicate groups and the accounts in them. It does **not** report
+mixed-case, untrimmed or non-ASCII rows, and it does **not** check whether `User_email_lower_key` exists. It is enough to
+gate the F2 code deploy (0 groups); it is not this proposal's P1, which has no pinned script yet and is unapproved.
+
 **P1: counts only, no addresses in the output.**
 
 ```sql
