@@ -40,24 +40,33 @@ mixed-case, untrimmed or non-ASCII rows, and it does **not** check whether `User
 gate the F2 code deploy (0 groups); it is not this proposal's P1, which has its own pinned
 script (offline validated 2026-12-14; no hosted run approved).
 
-**P1: counts only, no addresses in the output.** Corrected 2026-12-14 (owner-approved). An earlier draft of this query
+**P1: no addresses in the output.** Corrected 2026-12-14 (owner-approved). An earlier draft of this query
 counted the index through `pg_indexes` (no schema, no validity), detected untrimmed rows with `btrim()` (spaces only) and
 ignored the locale. The queries below are run by a pinned owner-side script, kept outside this repository, with no
-hosted approval. Its safeguards:
+hosted approval. Its pins are for staging only; another environment needs its own reviewed and pinned script. Its
+safeguards:
 
-- **Identity first.** Before any count is printed it confirms the target database (project marker, server version, a
-  read-only transaction), the applied migrations and a schema fingerprint against values pinned for that environment.
-  Every field read from the database is validated before it is printed; a malformed or unexpected value stops the run
-  without being echoed.
-- **Fingerprint and index agree.** Each fingerprint component is checked, not only the aggregate. With the target index
-  absent, the fingerprints taken with and without index objects must agree completely; an existing, invalid or
-  unexpected index stops the run.
-- **Locale.** Encoding, locale provider, locale and the email column's collation must be on the reviewed list below.
-- **Privacy.** It outputs counts and the locale name only, never an address, never server error text. It loads no
-  `.env` file and writes no file.
-- **One verdict, by precedence:** STOP (identity, fingerprint, index, locale, connection, unexpected output) before
-  `BLOCKED` (duplicate groups) before `REVIEW` (untrimmed or non-ASCII rows) before `CLEAR-FOR-INDEX`. Only
-  `CLEAR-FOR-INDEX` permits the migration.
+- **Two kinds of check.** *Field-format validation* checks that every value read from the database has the expected
+  form (for example a database name of safe characters, a numeric version, an md5 fingerprint component). It runs on
+  every field before anything from the database is printed; a malformed value stops the run without being echoed.
+  *Identity-pin comparison* then compares the validated values with the pinned staging values: database name,
+  project marker, read-only transaction, server version, UTF8 encoding, applied migrations (count, none unfinished,
+  latest name) and the schema fingerprint.
+- **What it prints.** Only values that passed format validation: identity metadata (database name, server version,
+  read-only flag, whether the marker matches, encoding), migration metadata (applied, unfinished, latest name), the
+  aggregate schema fingerprints with and without the target index, the target index flags, and the locale information
+  (provider, ctype, locale, email collation). Identity, migration, fingerprint and index lines are printed before the
+  pin comparison, so a mismatch is visible. The **user aggregate counts** are printed only after every identity,
+  fingerprint, index, locale and count-consistency check has passed. Never an address, id or name, never server error
+  text. It loads no `.env` file and writes no file.
+- **Fingerprint and index agree.** Each of the eight fingerprint components is format-checked, not only the aggregate.
+  The second fingerprint (FPX) is the same query with only the target index `User_email_lower_key` excluded, so FP and
+  FPX may differ only in the aggregate and index components. With the target index absent they must agree completely;
+  an existing, invalid or unexpected target index stops the run.
+- **Locale.** Locale provider, locale and the email column's collation must be on the reviewed list below.
+- **One verdict, by precedence:** STOP (connection, output format, identity, migrations, fingerprint, target index,
+  locale, inconsistent counts) before `BLOCKED` (duplicate groups) before `REVIEW` (untrimmed or non-ASCII rows) before
+  `CLEAR-FOR-INDEX`. Only `CLEAR-FOR-INDEX` permits the migration.
 - **Before only.** Its after-migration mode stays disabled for hosted use until the real migration exists and is pinned.
 
 ```sql
@@ -97,16 +106,17 @@ How to read it:
 |---|---|
 | `duplicate_groups` | Must be **0**, but 0 alone does not permit the migration (see the gate below). Above 0 the verdict is `BLOCKED`: resolution goes through D-F2-2, and P2 needs its own approval. Checked before the two review counts. |
 | `mixed_case_rows` | Information only. These rows work under F2 and do not block the index. |
-| `untrimmed_rows` | Must be 0, or the migration is **blocked pending explicit manual review** by the owner. Such a row cannot be found by the app (input is trimmed, the row is not). |
-| `non_ascii_rows` | Must be 0, or the migration is **blocked pending explicit manual review**: Postgres `lower()` and JavaScript `toLowerCase()` may disagree on those rows. |
+| `untrimmed_rows` | Must be **0**. Above 0 the verdict is `REVIEW` and the migration is blocked. Such a row cannot be found by the app (input is trimmed, the row is not). |
+| `non_ascii_rows` | Must be **0**. Above 0 the verdict is `REVIEW` and the migration is blocked: Postgres `lower()` and JavaScript `toLowerCase()` may disagree on those rows. |
 | `index_present` / `index_valid` | Before the migration both 0. After it both 1. `index_present = 1` with `index_valid = 0` is an invalid or wrong index, dropped by hand only under its own approval. |
 | locale | `lower()` follows the email column's collation (normally the database default). Encoding must be UTF8. Only reviewed locales continue (libc `C`, `POSIX`, `C.UTF-8`, `en_XX.UTF-8`; builtin `C`, `C.UTF-8`; ICU `und`, `root`, `en*`) with the column on the `default` collation. Under ICU `tr-TR`, for example, `lower('I')` is `ı`, so anything else is stopped for review. |
 
 **Migration gate.** The migration may be applied only when P1 returns `CLEAR-FOR-INDEX` inside the separately approved
 migration session. That verdict requires all of: identity, migrations and fingerprint match their pins; the target
-index is absent; the locale is on the reviewed list; `duplicate_groups = 0`; and `untrimmed_rows = 0` and
-`non_ascii_rows = 0`, or the owner's explicit manual review of those rows is recorded. A P1 run outside that session is
-information only and never replaces it.
+index is absent; the locale is on the reviewed list; `duplicate_groups = 0`; `untrimmed_rows = 0`; and
+`non_ascii_rows = 0`. A manual review cannot override `REVIEW`. Clearing it needs either a separately authorized
+remediation of those rows, or a separately reviewed and approved revision of this policy and of the pinned script, with
+a new hash. A P1 run outside that session is information only and never replaces it.
 
 **P2: only if `duplicate_groups > 0`, and only with its own owner approval.** One row per account in a group, to
 support the manual resolution (D-F2-2).
