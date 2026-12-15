@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { getTestPrismaClient } from "../helpers/test-db";
 import { hashSecret } from "../../src/lib/crypto";
 import type { EmailSendOutcome } from "../../src/lib/email/send-transactional-email";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 /**
  * The platform's Approve and New organization actions report the organization operation's success SEPARATELY from
@@ -137,6 +138,7 @@ afterAll(async () => {
   await prisma.beltRank.deleteMany({ where: { organizationId: { in: orgIds } } });
   await prisma.organizationBranding.deleteMany({ where: { organizationId: { in: orgIds } } });
   await prisma.paymentPlan.deleteMany({ where: { organizationId: { in: orgIds } } });
+  await deletePlatformBillingForTest(prisma, orgIds);
   await prisma.academy.deleteMany({ where: { organizationId: { in: orgIds } } });
   await prisma.organization.deleteMany({ where: { id: { in: orgIds } } });
   const users = await prisma.user.findMany({ where: { email: { in: emails } }, select: { id: true } });

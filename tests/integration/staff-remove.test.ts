@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { getTestPrismaClient } from "../helpers/test-db";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 /**
  * "Remove from academy" (staff-service.ts `removeStaffMembership`). Disposable test-database data only; email is mocked
@@ -205,6 +206,7 @@ describe("remove from academy", () => {
     await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.user.updateMany({ where: { id: { in: userIds } }, data: { lastActiveOrganizationId: null } });
     await prisma.beltRank.deleteMany({ where: { organizationId: { in: orgIds } } });
+    await deletePlatformBillingForTest(prisma, orgIds);
     await prisma.academy.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organization.deleteMany({ where: { id: { in: orgIds } } });
     await prisma.user.deleteMany({ where: { id: { in: userIds } } });

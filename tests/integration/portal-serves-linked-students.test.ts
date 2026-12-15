@@ -2,6 +2,7 @@ import "dotenv/config";
 import { getTestPrismaClient } from "../helpers/test-db";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { DateTime } from "luxon";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 vi.mock("@/lib/email/send-transactional-email", () => ({
   sendTransactionalEmail: vi.fn(async () => ({ success: true })),
@@ -179,6 +180,7 @@ describe("the portal serves anyone with a linked, active student record", () => 
     await prisma.staffAssignment.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.classSession.deleteMany({ where: { organizationId: { in: orgIds } } });
+    await deletePlatformBillingForTest(prisma, orgIds);
     await prisma.academy.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.promotionConfig.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.beltRank.deleteMany({ where: { organizationId: { in: orgIds } } });

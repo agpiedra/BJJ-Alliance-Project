@@ -3,6 +3,7 @@ import { getTestPrismaClient } from "../helpers/test-db";
 import { DateTime } from "luxon";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DayOfWeek } from "../../src/generated/prisma/client";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 vi.mock("@/lib/email/send-transactional-email", () => ({
   sendTransactionalEmail: vi.fn(async () => ({ success: true })),
@@ -162,6 +163,7 @@ describe("adding a location", () => {
     await prisma.paymentPlan.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.staffAssignment.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: orgIds } } });
+    await deletePlatformBillingForTest(prisma, orgIds);
     await prisma.academy.deleteMany({ where: { id: { in: [...academyIds, ...extraAcademyIds] } } });
     await prisma.promotionConfig.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.beltRank.deleteMany({ where: { organizationId: { in: orgIds } } });

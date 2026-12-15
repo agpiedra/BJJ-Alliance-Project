@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { getTestPrismaClient } from "../helpers/test-db";
 import { digestLookupSecret, generateRandomToken, hashSecret } from "../../src/lib/crypto";
 import type { EmailSendOutcome } from "../../src/lib/email/send-transactional-email";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 /**
  * docs/INVITATION_LIFECYCLE_REPAIR_PLAN.md — the owner invitation lifecycle under every send outcome, every race the
@@ -173,6 +174,7 @@ afterAll(async () => {
   await prisma.staffAssignment.deleteMany({ where: { organizationId: { in: orgIds } } });
   await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: orgIds } } });
   await prisma.paymentPlan.deleteMany({ where: { organizationId: { in: orgIds } } });
+  await deletePlatformBillingForTest(prisma, orgIds);
   await prisma.academy.deleteMany({ where: { organizationId: { in: orgIds } } });
   await prisma.organization.deleteMany({ where: { id: { in: orgIds } } });
   await prisma.user.deleteMany({ where: { email: { in: emails } } });

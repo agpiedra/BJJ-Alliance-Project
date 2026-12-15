@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { getTestPrismaClient } from "../helpers/test-db";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 vi.mock("@/lib/email/send-transactional-email", () => ({
   sendTransactionalEmail: vi.fn(async () => ({ success: true })),
@@ -64,6 +65,7 @@ describe("describeInvitation tells the accept page whether a password is needed"
     await prisma.invitation.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.paymentPlan.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: orgIds } } });
+    await deletePlatformBillingForTest(prisma, orgIds);
     await prisma.academy.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organization.deleteMany({ where: { id: { in: orgIds } } });
     await prisma.user.deleteMany({ where: { id: { in: userIds } } });

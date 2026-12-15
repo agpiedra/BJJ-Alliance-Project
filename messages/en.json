@@ -449,7 +449,8 @@
       "operations": "Operations",
       "analytics": "Analytics",
       "academy": "Academy"
-    }
+    },
+    "billing": "Billing"
   },
   "staffShell": {
     "themeToggle": "Theme",
@@ -2849,8 +2850,164 @@
           "noteRequired": "A note is required.",
           "reasonRequired": "A reason is required.",
           "alreadyResolved": "This invoice is already paid or voided.",
-          "invalidExtension": "Extension days must be a non-negative whole number."
+          "invalidExtension": "Extension days must be a non-negative whole number.",
+          "useSubscriptionPayment": "Record this payment with its amount and reference (numbered invoice)."
         }
+      }
+    },
+    "subscription": {
+      "heading": "Platform subscription",
+      "none": "No subscription yet. Organizations approved before subscription billing are not billed until one is started here.",
+      "status": {
+        "TRIAL": "Trial",
+        "ACTIVE": "Active",
+        "EXEMPT": "Exempt",
+        "ENDED": "Ended"
+      },
+      "trial": "Trial {start} – {end}",
+      "anchor": "Billing periods start on {date}",
+      "start": {
+        "mode": "Start as",
+        "modes": {
+          "TRIAL": "30-day trial",
+          "NO_TRIAL": "Billing from the start date",
+          "EXEMPT": "Exempt (never invoiced)"
+        },
+        "startsOn": "Start date",
+        "submit": "Start subscription",
+        "help": "Every current location becomes billable from the start date. The start date can't be in the past."
+      },
+      "prices": {
+        "heading": "Prices",
+        "none": "No prices.",
+        "row": "From {date}: first location {first} · each additional location {additional}",
+        "inEffect": "In effect",
+        "scheduled": "Scheduled",
+        "cancel": "Cancel",
+        "effectiveFrom": "Takes effect on",
+        "schedule": "Schedule price change",
+        "help": "At least 30 days ahead. Applies to billing periods starting on or after that date; issued invoices never change."
+      },
+      "pricing": {
+        "firstLocation": "First location",
+        "additionalLocation": "Additional location",
+        "total": "Total",
+        "summary": "First location {first} · each additional location {additional}",
+        "scheduledChange": "New prices from {date}: first location {first}, each additional {additional}.",
+        "noBillableLocations": "No billable locations: nothing will be invoiced.",
+        "nextPeriodNote": "Locations added now are billed from {date}."
+      },
+      "locations": {
+        "heading": "Billable locations",
+        "help": "Billing is separate from whether a location operates. Stopping billing never deactivates a location.",
+        "billable": "Billable",
+        "notBillable": "Not billable",
+        "operationalActive": "Operating",
+        "operationalInactive": "Not operating",
+        "rowOpen": "Billed from {from}",
+        "rowClosed": "Billed {from} – before {until}",
+        "stop": "Stop billing",
+        "resume": "Resume billing",
+        "stopFrom": "Not billed from",
+        "resumeFrom": "Billed again from",
+        "note": "Note (required)",
+        "stopHelp": "Takes effect from the next billing period that starts on or after this date. No proration or refund."
+      },
+      "issue": {
+        "heading": "Issue invoice",
+        "periodStart": "Billing period start",
+        "preview": "Preview",
+        "period": "Period {start} – {end}, due {due}",
+        "priceRow": "Prices in effect from {date}",
+        "submit": "Issue invoice for {total}",
+        "issued": "Invoice issued."
+      },
+      "end": {
+        "submit": "End subscription",
+        "confirm": "End this subscription? No further invoices can be issued."
+      },
+      "invoice": {
+        "number": "Invoice {number}",
+        "payment": "Payment {amount} · {method} · ref. {reference} · received {receivedOn}",
+        "reversed": "Reversed {date}: {reason}",
+        "reversalReason": "Reason for reversal",
+        "reverse": "Reverse payment",
+        "recordPayment": "Record payment",
+        "amount": "Amount (USD)",
+        "method": "Method",
+        "reference": "Transfer reference",
+        "receivedOn": "Received on"
+      },
+      "methods": {
+        "BANK_TRANSFER": "Bank transfer",
+        "CASH": "Cash",
+        "OTHER": "Other"
+      },
+      "errors": {
+        "invalid": "Something in this form is not valid.",
+        "notFound": "Not found.",
+        "noSubscription": "This organization has no subscription.",
+        "alreadyStarted": "This organization already has a subscription.",
+        "notBillable": "This subscription is not billable (exempt or ended).",
+        "invalidDate": "Enter a valid date.",
+        "dateInPast": "The start date can't be in the past.",
+        "invalidPeriod": "That date is not the start of a billing period.",
+        "periodNotStarted": "That billing period hasn't started yet. An invoice is issued on or after its first day.",
+        "periodAlreadyInvoiced": "That billing period already has an invoice.",
+        "previewStale": "Something changed since the preview (locations, names or prices). Preview again before issuing.",
+        "noBillableLocations": "This organization has no billable locations for that period.",
+        "noPrice": "No price is in effect for that period.",
+        "invalidPrice": "Enter prices like 35.00.",
+        "noticeTooShort": "A price change needs at least 30 days' notice.",
+        "priceDateTaken": "A price already takes effect on that date.",
+        "priceNotCancellable": "Only a future price change that no invoice used can be cancelled.",
+        "academyNotFound": "Location not found.",
+        "notEligible": "This location isn't being billed.",
+        "alreadyEligible": "This location is already being billed.",
+        "overlapsEligibility": "That date overlaps an earlier billing period of this location.",
+        "conflictsWithIssuedInvoice": "An invoice already covers a period starting on or after that date. Void it first.",
+        "invoiceNotFound": "Invoice not found.",
+        "notNumbered": "This invoice has no amount; use the dates-only controls.",
+        "alreadyResolved": "This invoice is already paid or voided.",
+        "amountMismatch": "The amount must equal the invoice total exactly.",
+        "referenceRequired": "A bank transfer needs its reference.",
+        "duplicateReference": "That transfer reference is already recorded on another payment.",
+        "paymentNotFound": "Payment not found or already reversed.",
+        "reasonRequired": "A reason is required.",
+        "noteRequired": "A note is required."
+      }
+    },
+    "owner": {
+      "heading": "Billing",
+      "plan": {
+        "heading": "Your plan",
+        "none": "Your organization has no platform subscription.",
+        "status": {
+          "TRIAL": "Free trial",
+          "ACTIVE": "Active",
+          "EXEMPT": "Exempt",
+          "ENDED": "Ended"
+        },
+        "trialEnds": "Your free trial ends on {date}."
+      },
+      "next": {
+        "heading": "Next invoice (period from {date})",
+        "noPrice": "No price is set for that period yet."
+      },
+      "history": {
+        "heading": "Invoices",
+        "empty": "No invoices yet.",
+        "number": "Invoice {number}",
+        "legacy": "Invoice",
+        "voided": "Voided",
+        "paid": "Paid",
+        "period": "Period {start} – {end}",
+        "total": "Total {total}",
+        "amountNotRecorded": "Amount not recorded",
+        "dueAndPayBy": "Due {due}. Please pay by {payBy}.",
+        "quoteReference": "Quote {number} as the transfer reference.",
+        "paidOnRef": "Paid on {date} (reference {reference})",
+        "paidOn": "Paid on {date}"
       }
     }
   },

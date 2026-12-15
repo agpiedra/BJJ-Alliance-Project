@@ -7,6 +7,8 @@ import { resolveInvoiceState, graceEndsOn, isUnreviewed } from "@/lib/billing/de
 import { DangerZone } from "./danger-zone";
 import { BillingSection, type BillingInvoiceRow } from "./billing-section";
 import { ResendInvitationButton } from "./resend-invitation-button";
+import { SubscriptionSection } from "./subscription-section";
+import { loadNumberedInvoiceDetails, loadSubscriptionAdminView, todayIn } from "@/lib/billing/subscription-service";
 
 export const dynamic = "force-dynamic";
 
@@ -28,7 +30,12 @@ export default async function OrganizationDetailPage({ params }: { params: Promi
   const organization = await resolveOrganizationDetailForPlatformAdmin(id);
   if (!organization) notFound();
 
-  const auditTrail = await resolveOrganizationAuditTrail(id);
+  const [auditTrail, subscription, numbered] = await Promise.all([
+    resolveOrganizationAuditTrail(id),
+    loadSubscriptionAdminView(id),
+    loadNumberedInvoiceDetails(id),
+  ]);
+  const today = todayIn(organization.timezone);
 
   // MULTI_ACADEMY_AND_KIDS_BELTS.md Phase 6 billing — every derived value
   // computed here, server-side, in the organization's own timezone, and
@@ -46,6 +53,7 @@ export default async function OrganizationDetailPage({ params }: { params: Promi
     voidReason: invoice.voidReason,
     unreviewed: isUnreviewed(invoice, organization.timezone),
     reviewAcknowledgedAt: invoice.reviewAcknowledgedAt ? invoice.reviewAcknowledgedAt.toISOString().slice(0, 10) : null,
+    numbered: numbered.get(invoice.id) ?? null,
   }));
 
   return (
@@ -162,7 +170,8 @@ export default async function OrganizationDetailPage({ params }: { params: Promi
         </CardContent>
       </Card>
 
-      <BillingSection organizationId={organization.id} graceDays={organization.graceDays} invoices={invoiceRows} />
+      {(organization.status === "ACTIVE" || subscription) && <SubscriptionSection organizationId={organization.id} view={subscription} today={today} />}
+      <BillingSection organizationId={organization.id} graceDays={organization.graceDays} invoices={invoiceRows} hasSubscription={subscription !== null} today={today} />
 
       <Card>
         <CardContent>

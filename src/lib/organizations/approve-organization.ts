@@ -6,6 +6,7 @@ import { ensureDefaultPlan } from "@/lib/payments/ensure-default-plan";
 import { lockOrganizationStaff } from "@/lib/staff/staff-service";
 import { Role } from "@/generated/prisma/client";
 import { findAccountByEmail, normalizeEmail } from "@/lib/auth/account-by-email";
+import { addEligibilityForNewAcademy, startTrialOnApproval } from "@/lib/billing/subscription-service";
 
 const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 
@@ -104,24 +105,31 @@ export async function approveOrganization(
   if (ownerMatch.kind === "ambiguous") throw new AmbiguousAccountError();
 
   if (organization.status === "PENDING") {
-    await prisma.organization.update({
-      where: { id: organization.id },
-      data: { status: "ACTIVE", approvedAt: new Date(), approvedById },
-    });
-    // MULTI_ACADEMY_AND_KIDS_BELTS.md Phase 6 — audited here, inside the
-    // one shared function, so both scripts/approve-organization.ts and the
-    // platform panel's own approve action get this "for free," identically,
-    // rather than each caller having to remember to audit its own call.
-    await prisma.auditLog.create({
-      data: {
-        actorId: approvedById,
-        organizationId: organization.id,
-        action: "organization.approve",
-        entityType: "Organization",
-        entityId: organization.id,
-        before: { status: "PENDING" },
-        after: { status: "ACTIVE" },
-      },
+    // The status change, its audit row and the platform subscription's 30-day trial (D-M1,
+    // docs/PLATFORM-SUBSCRIPTION-M1-PLAN.md) commit together: an approved organization never lacks its trial, and a
+    // re-approval of an already ACTIVE organization (resend) never starts one — organizations approved before M1a get
+    // a subscription only when the platform admin starts one (D-M9).
+    await prisma.$transaction(async (tx) => {
+      await tx.organization.update({
+        where: { id: organization.id },
+        data: { status: "ACTIVE", approvedAt: new Date(), approvedById },
+      });
+      // MULTI_ACADEMY_AND_KIDS_BELTS.md Phase 6 — audited here, inside the
+      // one shared function, so both scripts/approve-organization.ts and the
+      // platform panel's own approve action get this "for free," identically,
+      // rather than each caller having to remember to audit its own call.
+      await tx.auditLog.create({
+        data: {
+          actorId: approvedById,
+          organizationId: organization.id,
+          action: "organization.approve",
+          entityType: "Organization",
+          entityId: organization.id,
+          before: { status: "PENDING" },
+          after: { status: "ACTIVE" },
+        },
+      });
+      await startTrialOnApproval(tx, organization.id, organization.timezone, approvedById);
     });
   }
 
@@ -132,21 +140,27 @@ export async function approveOrganization(
   let academy = await prisma.academy.findFirst({ where: { organizationId: organization.id } });
   let kioskToken: string | null = null;
   if (!academy) {
-    kioskToken = generateRandomToken();
-    academy = await prisma.academy.create({
-      data: {
-        organizationId: organization.id,
-        name: organization.city || organization.name,
-        slug: organization.slug,
-        kioskTokenHash: digestLookupSecret(kioskToken, requireEnv("CODE_PEPPER")),
-      },
+    const token = generateRandomToken();
+    kioskToken = token;
+    academy = await prisma.$transaction(async (tx) => {
+      const created = await tx.academy.create({
+        data: {
+          organizationId: organization.id,
+          name: organization.city || organization.name,
+          slug: organization.slug,
+          kioskTokenHash: digestLookupSecret(token, requireEnv("CODE_PEPPER")),
+        },
+      });
+      // Only when the academy is CREATED, never on a re-approval: an organization
+      // that can't record a single payment on day one is the owner lockout's
+      // cousin, but a re-approval (resend) must not resurrect a plan the
+      // director deliberately deactivated or grow a duplicate of one they renamed.
+      // Named from the language the registrant chose (`defaultLocale`).
+      await ensureDefaultPlan(organization.id, created.id, organization.defaultLocale, tx);
+      // Billable from the approval date when a subscription exists (platform billing; never `Academy.active`).
+      await addEligibilityForNewAcademy(tx, organization.id, created.id, organization.timezone, approvedById);
+      return created;
     });
-    // Only when the academy is CREATED, never on a re-approval: an organization
-    // that can't record a single payment on day one is the owner lockout's
-    // cousin, but a re-approval (resend) must not resurrect a plan the
-    // director deliberately deactivated or grow a duplicate of one they renamed.
-    // Named from the language the registrant chose (`defaultLocale`).
-    await ensureDefaultPlan(organization.id, academy.id, organization.defaultLocale);
   }
 
   // Step 2: create or reuse the OWNER identity. "Reuse" (doc): an
