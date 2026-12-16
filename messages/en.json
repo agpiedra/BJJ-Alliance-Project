@@ -2809,7 +2809,11 @@
   "billing": {
     "banner": {
       "due": "Your account is past due (since {dueOn}). Please arrange payment by {deadline}.",
-      "graceExpired": "Your account is significantly past due (since {dueOn}). The deadline of {deadline} has passed — please contact us as soon as possible."
+      "graceExpired": "Your account is significantly past due (since {dueOn}). The deadline of {deadline} has passed — please contact us as soon as possible.",
+      "amountDue": "Amount due: {amount} {currency}.",
+      "viewBilling": "View billing",
+      "contactOwner": "Please ask your academy's Owner to arrange payment.",
+      "trialEnds": "Your free trial ends on {date}. Billing starts the next day."
     },
     "status": {
       "CURRENT": "Current",
@@ -2957,7 +2961,7 @@
         "previewStale": "Something changed since the preview (locations, names or prices). Preview again before issuing.",
         "noBillableLocations": "This organization has no billable locations for that period.",
         "noPrice": "No price is in effect for that period.",
-        "invalidPrice": "Enter prices like 35.00.",
+        "invalidPrice": "Enter prices like 35.00. The first-location price must be more than 0.",
         "noticeTooShort": "A price change needs at least 30 days' notice.",
         "priceDateTaken": "A price already takes effect on that date.",
         "priceNotCancellable": "Only a future price change that no invoice used can be cancelled.",

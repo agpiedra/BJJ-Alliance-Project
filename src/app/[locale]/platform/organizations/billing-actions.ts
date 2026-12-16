@@ -8,7 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { resolveSuperAdminActionContext } from "@/lib/auth/require-super-admin";
 import { flaggedFrom } from "@/lib/billing/deadline";
 import type { ActionState } from "@/lib/action-state";
-import { voidNumberedInvoice } from "@/lib/billing/subscription-service";
+import { lockOrganizationBilling, voidNumberedInvoice } from "@/lib/billing/subscription-service";
 
 /**
  * deadline.ts reads every stored date back via
@@ -71,10 +71,12 @@ export async function createInvoiceAction(organizationId: string, _prevState: Ac
 
   const organization = await prisma.organization.findUnique({ where: { id: organizationId }, select: { graceDays: true, timezone: true } });
   if (!organization) return { error: "notFound" };
-  // Platform subscription M1a: an organization with a subscription is invoiced only through the priced, numbered flow.
-  if (await prisma.organizationSubscription.findFirst({ where: { organizationId }, select: { id: true } })) return { error: "useSubscriptionInvoice" };
 
-  await prisma.$transaction(async (tx) => {
+  const created = await prisma.$transaction(async (tx) => {
+    // Platform subscription M1a: an organization with a subscription is invoiced only through the priced, numbered flow.
+    // Checked under the billing lock a subscription start also takes, so a start can't commit between check and insert.
+    await lockOrganizationBilling(tx, organizationId);
+    if (await tx.organizationSubscription.findFirst({ where: { organizationId }, select: { id: true } })) return false;
     const created = await tx.organizationInvoice.create({
       data: {
         organizationId,
@@ -94,7 +96,9 @@ export async function createInvoiceAction(organizationId: string, _prevState: Ac
         after: { dueOn: parsed.data.dueOn, graceDaysApplied: organization.graceDays },
       },
     });
+    return true;
   });
+  if (!created) return { error: "useSubscriptionInvoice" };
 
   await revalidateOrganizationDetail(organizationId);
   return { ok: true };

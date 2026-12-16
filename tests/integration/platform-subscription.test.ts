@@ -464,3 +464,212 @@ describe("authorization (server actions)", () => {
     expect(await prisma.auditLog.count({ where: { organizationId: org.id, entityId: inv.id } })).toBe(1);
   });
 });
+
+// ── Corrective round (owner review of ebd8722) ──────────────────────────────────────────────────────────────────────
+const bannerModule = await import("../../src/lib/billing/banner");
+const ownerContext = (organizationId: string, organizationRole: "ADMIN" | "DIRECTOR" = "ADMIN") => ({
+  kind: "tenant" as const,
+  organizationId,
+  actorUserId: "irrelevant",
+  organizationRole,
+  academyIds: "ALL" as const,
+  selfStudentId: null,
+  linkedStudentId: null,
+});
+
+/** A numbered invoice written straight to the database, bypassing the service (direct-write integrity checks). */
+const numberedRow = (organizationId: string, extra: Record<string, unknown> = {}) => ({
+  organizationId,
+  periodStart: new Date("2027-01-31T06:00:00Z"),
+  periodEnd: new Date("2027-02-27T06:00:00Z"),
+  dueOn: new Date("2027-01-31T06:00:00Z"),
+  graceDaysApplied: 5,
+  number: `MTR-T-${uniq()}`,
+  currency: "USD" as const,
+  billableLocationCount: 1,
+  totalAmount: "35.00",
+  priceEffectiveFrom: svc.dbDate("2027-01-31"),
+  ...extra,
+});
+
+/** A numbered invoice plus one first-location line, in one transaction, written directly. */
+const withLine = (organizationId: string, academyId: string, extra: Record<string, unknown>, unitPrice = "35.00") =>
+  prisma.$transaction(async (tx) => {
+    const inv = await tx.organizationInvoice.create({ data: numberedRow(organizationId, extra) });
+    await tx.organizationInvoiceLine.create({
+      data: { organizationId, invoiceId: inv.id, academyId, position: 1, rateKind: "FIRST_LOCATION", locationName: "A", unitPrice, amount: unitPrice },
+    });
+  });
+
+describe("corrections: no zero-dollar invoice", () => {
+  it("a zero first-location price is refused by the service and by the database; EXEMPT still works", async () => {
+    const { org } = await billingOrg(["A"]);
+    const now = at("2027-01-31");
+    for (const first of ["0", "0.00"]) {
+      expect(await svc.schedulePriceChange(org.id, ACTOR, { effectiveFrom: "2027-04-30", firstLocationPrice: first, additionalLocationPrice: "25" }, now)).toEqual({
+        ok: false,
+        error: "invalidPrice",
+      });
+    }
+    await expect(
+      prisma.organizationSubscriptionPrice.create({
+        data: { organizationId: org.id, effectiveFrom: svc.dbDate("2027-05-31"), firstLocationPrice: "0.00", additionalLocationPrice: "25.00", currency: "USD" },
+      }),
+    ).rejects.toThrow();
+    const exempt = await makeOrg(["E"]);
+    expect(await svc.startSubscription(exempt.org.id, ACTOR, { mode: "EXEMPT", startsOn: "2027-01-31" }, now)).toEqual({ ok: true });
+    expect(await svc.previewInvoice(exempt.org.id, "2027-01-31")).toEqual({ ok: false, error: "notBillable" });
+  });
+
+  it("the database refuses a numbered invoice with a zero total, even with a matching zero line", async () => {
+    const { org, academies } = await makeOrg(["A"]);
+    await expect(withLine(org.id, academies[0].id, { totalAmount: "0.00" }, "0.00")).rejects.toThrow();
+    expect(await prisma.organizationInvoice.count({ where: { organizationId: org.id } })).toBe(0);
+  });
+});
+
+describe("corrections: database integrity against direct writes", () => {
+  it("a numbered invoice missing its location count or total is refused (NULL never passes a CHECK silently)", async () => {
+    const { org, academies } = await makeOrg(["A"]);
+    // Each with a line that would otherwise satisfy the commit-time line check, so only the CHECK can refuse it.
+    await expect(withLine(org.id, academies[0].id, { billableLocationCount: null })).rejects.toThrow();
+    await expect(withLine(org.id, academies[0].id, { totalAmount: null })).rejects.toThrow();
+    await expect(prisma.organizationInvoice.create({ data: numberedRow(org.id, { currency: null }) })).rejects.toThrow();
+    await expect(prisma.organizationInvoice.create({ data: numberedRow(org.id, { priceEffectiveFrom: null }) })).rejects.toThrow();
+    expect(await prisma.organizationInvoice.count({ where: { organizationId: org.id } })).toBe(0);
+  });
+
+  it("a trial needs both dates and the anchor: a NULL trial end is refused", async () => {
+    const { org } = await makeOrg(["A"]);
+    await expect(
+      prisma.organizationSubscription.create({
+        data: { organizationId: org.id, status: "TRIAL", trialStartsOn: svc.dbDate("2027-01-01"), trialEndsOn: null, billingAnchorOn: svc.dbDate("2027-01-31") },
+      }),
+    ).rejects.toThrow();
+    await expect(
+      prisma.organizationSubscription.create({
+        data: { organizationId: org.id, status: "EXEMPT", trialStartsOn: svc.dbDate("2027-01-01"), trialEndsOn: svc.dbDate("2027-01-30"), billingAnchorOn: null },
+      }),
+    ).rejects.toThrow();
+  });
+
+  it("a reversal without a reason is refused even when written directly", async () => {
+    const { org } = await billingOrg(["A"]);
+    const { invoiceId } = await issued(org.id, "2027-01-31");
+    const paid = await pay(invoiceId, "35.00", `NULL-REASON-${uniq()}`);
+    if (!paid.ok) throw new Error(paid.error);
+    await expect(
+      prisma.$transaction([
+        prisma.organizationInvoicePayment.update({ where: { id: paid.paymentId }, data: { reversedAt: new Date(), reversedById: REVERSER } }),
+        prisma.organizationInvoice.update({ where: { id: invoiceId }, data: { paidAt: null } }),
+      ]),
+    ).rejects.toThrow();
+    const payment = await prisma.organizationInvoicePayment.findUniqueOrThrow({ where: { id: paid.paymentId } });
+    expect(payment.reversedAt).toBeNull();
+  });
+
+  it("a numbered invoice inserted already paid, with no payment, is refused at commit", async () => {
+    const { org, academies } = await makeOrg(["A"]);
+    await expect(withLine(org.id, academies[0].id, { paidAt: new Date() })).rejects.toThrow();
+    expect(await prisma.organizationInvoice.count({ where: { organizationId: org.id } })).toBe(0);
+  });
+
+  it("a payment can't be inserted already reversed, nor for a paid or voided invoice", async () => {
+    const { org } = await billingOrg(["A"]);
+    const { invoiceId } = await issued(org.id, "2027-01-31");
+    const base = { organizationId: org.id, invoiceId, amount: "35.00", currency: "USD" as const, method: "CASH" as const, receivedOn: svc.dbDate("2027-02-01"), recordedById: ACTOR };
+    await expect(
+      prisma.organizationInvoicePayment.create({ data: { ...base, reversedAt: new Date(), reversedById: REVERSER, reversalReason: "backdated history" } }),
+    ).rejects.toThrow();
+    expect(await prisma.organizationInvoicePayment.count({ where: { invoiceId } })).toBe(0);
+  });
+});
+
+describe("corrections: legacy invoice versus subscription start", () => {
+  it("a dates-only invoice can't slip in while a subscription is being started (same billing lock)", async () => {
+    const { org } = await makeOrg(["A"]);
+    currentSession = { user: { id: (await user(true)).id } };
+    const form = new FormData();
+    form.set("periodStart", "2027-01-01");
+    form.set("periodEnd", "2027-01-31");
+    form.set("dueOn", "2027-01-01");
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let locked!: () => void;
+    const lockTaken = new Promise<void>((resolve) => (locked = resolve));
+    // A subscription start that holds the organization's billing lock, uncommitted, while the legacy action runs.
+    const starting = prisma.$transaction(
+      async (tx) => {
+        // The test client and the app client type their transactions differently; at runtime both are a Prisma tx.
+        await svc.lockOrganizationBilling(tx as never, org.id);
+        await tx.organizationSubscription.create({ data: { organizationId: org.id, status: "EXEMPT", startedById: ACTOR } });
+        locked();
+        await held;
+      },
+      { timeout: 20_000 },
+    );
+    await lockTaken;
+    const legacyCall = legacy.createInvoiceAction(org.id, {}, form);
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    release();
+    await starting;
+    expect((await legacyCall).error).toBe("useSubscriptionInvoice");
+    expect(await prisma.organizationInvoice.count({ where: { organizationId: org.id } })).toBe(0);
+  });
+});
+
+describe("corrections: the Owner's next-invoice estimate", () => {
+  it("skips a past period with no billable locations and shows the reopened location's period", async () => {
+    const { org, academies } = await billingOrg(["Only"]);
+    await issued(org.id, "2027-01-31");
+    expect(await svc.stopLocationBilling(org.id, ACTOR, { academyId: academies[0].id, until: "2027-02-28", note: "closed" })).toEqual({ ok: true });
+    // February (Feb 28 – Mar 30) has nothing to bill; the location reopens from March 31.
+    const closed = await svc.loadOwnerBillingView(org.id, at("2027-03-05"));
+    expect(closed?.nextInvoice).toEqual({ periodStart: "2027-03-31", ok: false, reason: "noBillableLocations" });
+    expect(await svc.resumeLocationBilling(org.id, ACTOR, { academyId: academies[0].id, from: "2027-03-31" })).toEqual({ ok: true });
+    const view = await svc.loadOwnerBillingView(org.id, at("2027-03-05"));
+    expect(view?.nextInvoice).toMatchObject({ periodStart: "2027-03-31", ok: true, total: "35.00" });
+    expect((await svc.loadSubscriptionAdminView(org.id, at("2027-03-05")))?.nextPeriodStart).toBe("2027-03-31");
+  });
+
+  it("a period still to be invoiced late is the estimate, at its own historical locations", async () => {
+    const { org, academies } = await billingOrg(["A", "B"]);
+    await issued(org.id, "2027-01-31");
+    expect(await svc.stopLocationBilling(org.id, ACTOR, { academyId: academies[1].id, until: "2027-03-31", note: "closing" })).toEqual({ ok: true });
+    // Feb 28 is not invoiced yet on Apr 5: it is still the next invoice, at both locations ($60).
+    expect((await svc.loadOwnerBillingView(org.id, at("2027-04-05")))?.nextInvoice).toMatchObject({ periodStart: "2027-02-28", ok: true, total: "60.00" });
+  });
+
+  it("voiding: the latest invoice voided is estimated again; an older voided one is not re-predicted", async () => {
+    const { org } = await billingOrg(["A", "B"]);
+    const jan = await issued(org.id, "2027-01-31");
+    const feb = await issued(org.id, "2027-02-28");
+    expect(await svc.voidNumberedInvoice(ACTOR, feb.invoiceId, org.id, "wrong")).toEqual({ ok: true });
+    expect((await svc.loadOwnerBillingView(org.id, at("2027-03-05")))?.nextInvoice).toMatchObject({ periodStart: "2027-02-28", ok: true, total: "60.00" });
+    await issued(org.id, "2027-02-28");
+    expect(await svc.voidNumberedInvoice(ACTOR, jan.invoiceId, org.id, "waived")).toEqual({ ok: true });
+    expect((await svc.loadOwnerBillingView(org.id, at("2027-03-05")))?.nextInvoice).toMatchObject({ periodStart: "2027-03-31", ok: true, total: "60.00" });
+  });
+});
+
+describe("corrections: banners (plan §8)", () => {
+  it("the trial-ending notice shows the Owner only, from day 23 of the trial to its last day", async () => {
+    const { org } = await makeOrg(["A"]);
+    expect(await svc.startSubscription(org.id, ACTOR, { mode: "TRIAL", startsOn: "2027-01-01" }, at("2027-01-01"))).toEqual({ ok: true });
+    const trial = (iso: string, role: "ADMIN" | "DIRECTOR" = "ADMIN") => bannerModule.resolveOwnerTrialBanner(ownerContext(org.id, role), at(iso));
+    expect(await trial("2027-01-22")).toBeNull();
+    expect(await trial("2027-01-23")).toEqual({ trialEndsOn: "2027-01-30" });
+    expect(await trial("2027-01-30")).toEqual({ trialEndsOn: "2027-01-30" });
+    expect(await trial("2027-01-31")).toBeNull();
+    expect(await trial("2027-01-25", "DIRECTOR")).toBeNull();
+  });
+
+  it("the overdue banner carries the overdue total as text, never a grace number", async () => {
+    const { org } = await billingOrg(["A", "B"]);
+    await issued(org.id, "2027-01-31");
+    await issued(org.id, "2027-02-28");
+    const banner = await bannerModule.resolveDirectorBillingBanner(ownerContext(org.id), at("2027-03-10"));
+    expect(banner).toEqual({ state: "GRACE_EXPIRED", dueOn: "2027-01-31", deadline: "2027-02-05", amountDue: "120.00", currency: "USD" });
+    expect(Object.values(banner!).some((value) => typeof value === "number")).toBe(false);
+  });
+});

@@ -102,7 +102,7 @@ export interface InvoiceDraft {
   fingerprint: string;
 }
 
-export type InvoiceComputation = { ok: true; draft: InvoiceDraft } | { ok: false; error: "noBillableLocations" | "noPrice" };
+export type InvoiceComputation = { ok: true; draft: InvoiceDraft } | { ok: false; error: "noBillableLocations" | "noPrice" | "invalidPrice" };
 
 /** Eligibility rule (§2): a location is billable for a period starting on S if eligibleFrom <= S < eligibleUntil. */
 export function isEligibleOn(row: Pick<EligibilityInput, "eligibleFrom" | "eligibleUntil">, date: IsoDate): boolean {
@@ -138,8 +138,9 @@ export function computeInvoice(periodStart: IsoDate, eligibility: EligibilityInp
     rateKind: index === 0 ? "FIRST_LOCATION" : "ADDITIONAL_LOCATION",
     unitPrice: fromCents(index === 0 ? firstCents : additionalCents),
   }));
-  // 5. Total = first + additional × (n − 1).
+  // 5. Total = first + additional × (n − 1). Never a $0 (or negative) invoice: the database refuses one too.
   const totalCents = firstCents + additionalCents * (lines.length - 1);
+  if (firstCents <= 0 || totalCents <= 0) return { ok: false, error: "invalidPrice" };
 
   const base = {
     periodStart,

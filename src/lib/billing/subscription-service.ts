@@ -299,7 +299,8 @@ export async function endSubscription(organizationId: string, actorId: string): 
 
 const PRICE = /^\d{1,6}(\.\d{1,2})?$/;
 
-/** D-M4: a new price row for both prices, effective at least 30 days ahead; periods before it keep the old prices. */
+/** D-M4: a new price row for both prices, effective at least 30 days ahead; periods before it keep the old prices. The
+ * first-location price must be positive. */
 export async function schedulePriceChange(
   organizationId: string,
   actorId: string,
@@ -308,6 +309,8 @@ export async function schedulePriceChange(
 ): Promise<BillingResult> {
   if (!isIsoDate(input.effectiveFrom)) return { ok: false, error: "invalidDate" };
   if (!PRICE.test(input.firstLocationPrice.trim()) || !PRICE.test(input.additionalLocationPrice.trim())) return { ok: false, error: "invalidPrice" };
+  // The first-location price is what keeps an invoice above $0; an additional-location price of 0 is allowed.
+  if (toCents(input.firstLocationPrice) <= 0) return { ok: false, error: "invalidPrice" };
   return prisma.$transaction(async (tx) => {
     await lockOrganizationBilling(tx, organizationId);
     const org = await loadOrg(tx, organizationId);
@@ -666,10 +669,32 @@ export function firstPeriodStartOnOrAfter(anchor: IsoDate, date: IsoDate): IsoDa
   return start >= date ? start : periodStartFor(anchor, k + 1);
 }
 
-/** The next period to invoice: after the latest live numbered invoice, else the anchor's. */
-function nextPeriodStart(anchor: IsoDate, latestIssued: IsoDate | null): IsoDate {
-  if (latestIssued === null) return anchor;
-  return periodStartFor(anchor, (periodIndexOf(anchor, latestIssued) ?? periodIndexContaining(anchor, latestIssued)) + 1);
+/** How many periods past today the estimate looks for a location that is billable again. */
+const ESTIMATE_HORIZON_PERIODS = 12;
+
+/**
+ * The next invoice to issue: the first period after the latest live numbered invoice (else the anchor's) with something
+ * to bill. A period that has started with no billable location is skipped: it is never invoiced. When no period up to
+ * the horizon has a billable location, the first period that has not started is reported with `noBillableLocations`.
+ * A voided invoice older than the latest live one is not predicted again: reissuing it is the platform admin's choice.
+ */
+export function nextInvoiceEstimate(
+  anchor: IsoDate,
+  latestIssued: IsoDate | null,
+  eligibility: EligibilityInput[],
+  prices: PriceInput[],
+  today: IsoDate,
+): { periodStart: IsoDate; computed: ReturnType<typeof computeInvoice> } {
+  const first = latestIssued === null ? 0 : (periodIndexOf(anchor, latestIssued) ?? periodIndexContaining(anchor, latestIssued)) + 1;
+  const last = Math.max(first, periodIndexContaining(anchor, today) + ESTIMATE_HORIZON_PERIODS);
+  let upcoming: { periodStart: IsoDate; computed: ReturnType<typeof computeInvoice> } | null = null;
+  for (let k = first; k <= last; k += 1) {
+    const periodStart = periodStartFor(anchor, k);
+    const computed = computeInvoice(periodStart, eligibility, prices);
+    if (computed.ok || computed.error !== "noBillableLocations") return { periodStart, computed };
+    if (periodStart > today && upcoming === null) upcoming = { periodStart, computed };
+  }
+  return upcoming ?? { periodStart: periodStartFor(anchor, last), computed: computeInvoice(periodStartFor(anchor, last), eligibility, prices) };
 }
 
 export interface SubscriptionAdminView {
@@ -694,11 +719,12 @@ export async function loadSubscriptionAdminView(organizationId: string, now?: Da
   const [org, subscription] = await Promise.all([loadOrg(prisma, organizationId), prisma.organizationSubscription.findFirst({ where: { organizationId } })]);
   if (!org || !subscription) return null;
   const today = todayIn(org.timezone, now);
-  const [academies, rows, priceRows, latest] = await Promise.all([
+  const [academies, rows, priceRows, latest, pricing] = await Promise.all([
     prisma.academy.findMany({ where: { organizationId }, select: { id: true, name: true, active: true }, orderBy: { createdAt: "asc" } }),
     prisma.academyBillingEligibility.findMany({ where: { organizationId }, orderBy: { eligibleFrom: "asc" } }),
     prisma.organizationSubscriptionPrice.findMany({ where: { organizationId } }),
     latestIssuedPeriodStart(prisma, organizationId, org.timezone),
+    loadPricingInputs(prisma, organizationId),
   ]);
   const anchor = subscription.billingAnchorOn ? isoOf(subscription.billingAnchorOn) : null;
   const billing = subscription.status === "TRIAL" || subscription.status === "ACTIVE";
@@ -708,7 +734,7 @@ export async function loadSubscriptionAdminView(organizationId: string, now?: Da
     trialEndsOn: subscription.trialEndsOn ? isoOf(subscription.trialEndsOn) : null,
     billingAnchorOn: anchor,
     today,
-    nextPeriodStart: anchor && billing ? nextPeriodStart(anchor, latest) : null,
+    nextPeriodStart: anchor && billing ? nextInvoiceEstimate(anchor, latest, pricing.eligibility, pricing.prices, today).periodStart : null,
     prices: priceRowsView(
       priceRows.map((p) => ({ effectiveFrom: isoOf(p.effectiveFrom), firstLocationPrice: p.firstLocationPrice.toString(), additionalLocationPrice: p.additionalLocationPrice.toString() })),
       today,
@@ -790,7 +816,7 @@ export interface OwnerBillingView {
   scheduledPrice: { effectiveFrom: IsoDate; firstLocationPrice: string; additionalLocationPrice: string } | null;
   nextInvoice:
     | { periodStart: IsoDate; ok: true; lines: { rateKind: "FIRST_LOCATION" | "ADDITIONAL_LOCATION"; locationName: string; unitPrice: string }[]; total: string }
-    | { periodStart: IsoDate; ok: false; reason: "noBillableLocations" | "noPrice" }
+    | { periodStart: IsoDate; ok: false; reason: "noBillableLocations" | "noPrice" | "invalidPrice" }
     | null;
   /** Locations added today are first billed in the period starting on this date. */
   additionsBilledFrom: IsoDate | null;
@@ -814,8 +840,7 @@ export async function loadOwnerBillingView(organizationId: string, now?: DateTim
 
   let nextInvoice: OwnerBillingView["nextInvoice"] = null;
   if (billing && anchor) {
-    const periodStart = nextPeriodStart(anchor, await latestIssuedPeriodStart(prisma, organizationId, org.timezone));
-    const computed = computeInvoice(periodStart, eligibility, prices);
+    const { periodStart, computed } = nextInvoiceEstimate(anchor, await latestIssuedPeriodStart(prisma, organizationId, org.timezone), eligibility, prices, today);
     nextInvoice = computed.ok
       ? { periodStart, ok: true, lines: computed.draft.lines.map(({ rateKind, locationName, unitPrice }) => ({ rateKind, locationName, unitPrice })), total: computed.draft.total }
       : { periodStart, ok: false, reason: computed.error };

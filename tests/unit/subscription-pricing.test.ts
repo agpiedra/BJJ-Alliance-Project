@@ -163,3 +163,16 @@ describe("helpers", () => {
     expect(formatInvoiceNumber(2027, BigInt(7))).toBe("MTR-2027-000007");
   });
 });
+
+describe("M1a corrections — never a zero-dollar invoice", () => {
+  it("a zero or missing first-location price is refused, never a $0 invoice", () => {
+    const zeroFirst: PriceInput[] = [{ effectiveFrom: "2027-01-01", firstLocationPrice: "0.00", additionalLocationPrice: "25.00" }];
+    expect(total([loc("a", "2027-01-01")], "2027-02-01", zeroFirst)).toBe("invalidPrice");
+    expect(total(many(3), "2027-02-01", zeroFirst)).toBe("invalidPrice");
+  });
+
+  it("a zero additional-location price is allowed: the first location still bills", () => {
+    const freeAdditional: PriceInput[] = [{ effectiveFrom: "2027-01-01", firstLocationPrice: "35.00", additionalLocationPrice: "0.00" }];
+    expect(total(many(3), "2027-02-01", freeAdditional)).toBe("35.00");
+  });
+});

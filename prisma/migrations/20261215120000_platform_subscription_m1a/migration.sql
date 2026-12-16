@@ -164,14 +164,18 @@ ALTER TABLE "OrganizationInvoicePayment" ADD CONSTRAINT "OrganizationInvoicePaym
 
 -- ── Integrity constraints ────────────────────────────────────────────────────────────────────────────────────────────
 
--- A subscription that bills has an anchor; a trial has both dates, in order, ending the day before the anchor.
+-- A subscription that bills has an anchor; a trial has both dates, in order, ending the day before the anchor. Every
+-- nullable column is tested with IS NOT NULL first: a CHECK whose result is NULL passes, so a comparison with a missing
+-- value must never be what decides it.
 ALTER TABLE "OrganizationSubscription" ADD CONSTRAINT "OrganizationSubscription_shape" CHECK (
-  ("status" IN ('TRIAL', 'ACTIVE') AND "billingAnchorOn" IS NOT NULL OR "status" IN ('EXEMPT', 'ENDED'))
+  (("status" IN ('TRIAL', 'ACTIVE') AND "billingAnchorOn" IS NOT NULL) OR "status" IN ('EXEMPT', 'ENDED'))
+  AND ("status" <> 'TRIAL' OR "trialStartsOn" IS NOT NULL)
   AND (("trialStartsOn" IS NULL AND "trialEndsOn" IS NULL)
-       OR ("trialStartsOn" IS NOT NULL AND "trialEndsOn" >= "trialStartsOn" AND "billingAnchorOn" = "trialEndsOn" + 1))
+       OR ("trialStartsOn" IS NOT NULL AND "trialEndsOn" IS NOT NULL AND "billingAnchorOn" IS NOT NULL
+           AND "trialEndsOn" >= "trialStartsOn" AND "billingAnchorOn" = "trialEndsOn" + 1))
 );
 ALTER TABLE "OrganizationSubscriptionPrice" ADD CONSTRAINT "OrganizationSubscriptionPrice_amounts"
-  CHECK ("firstLocationPrice" >= 0 AND "additionalLocationPrice" >= 0);
+  CHECK ("firstLocationPrice" > 0 AND "additionalLocationPrice" >= 0); -- a priced invoice is never $0 (EXEMPT has no price row)
 ALTER TABLE "AcademyBillingEligibility" ADD CONSTRAINT "AcademyBillingEligibility_range"
   CHECK ("eligibleUntil" IS NULL OR "eligibleUntil" > "eligibleFrom");
 CREATE UNIQUE INDEX "AcademyBillingEligibility_one_open_per_academy_key" ON "AcademyBillingEligibility"("academyId") WHERE "eligibleUntil" IS NULL;
@@ -179,7 +183,8 @@ CREATE UNIQUE INDEX "AcademyBillingEligibility_one_open_per_academy_key" ON "Aca
 -- A numbered invoice carries its whole snapshot; a legacy invoice carries none of it.
 ALTER TABLE "OrganizationInvoice" ADD CONSTRAINT "OrganizationInvoice_snapshot_shape" CHECK (
   ("number" IS NULL AND "currency" IS NULL AND "billableLocationCount" IS NULL AND "totalAmount" IS NULL AND "priceEffectiveFrom" IS NULL)
-  OR ("number" IS NOT NULL AND "currency" IS NOT NULL AND "billableLocationCount" >= 1 AND "totalAmount" >= 0 AND "priceEffectiveFrom" IS NOT NULL)
+  OR ("number" IS NOT NULL AND "currency" IS NOT NULL AND "billableLocationCount" IS NOT NULL AND "totalAmount" IS NOT NULL
+      AND "priceEffectiveFrom" IS NOT NULL AND "billableLocationCount" >= 1 AND "totalAmount" > 0)
 );
 -- One live numbered invoice per organization and period.
 CREATE UNIQUE INDEX "OrganizationInvoice_one_live_numbered_per_period_key" ON "OrganizationInvoice"("organizationId", "periodStart")
@@ -194,7 +199,7 @@ ALTER TABLE "OrganizationInvoicePayment" ADD CONSTRAINT "OrganizationInvoicePaym
   "amount" > 0
   AND ("referenceKey" IS NULL) = ("reference" IS NULL)
   AND (("reversedAt" IS NULL AND "reversedById" IS NULL AND "reversalReason" IS NULL)
-       OR ("reversedAt" IS NOT NULL AND "reversedById" IS NOT NULL AND length(btrim("reversalReason")) > 0))
+       OR ("reversedAt" IS NOT NULL AND "reversedById" IS NOT NULL AND "reversalReason" IS NOT NULL AND length(btrim("reversalReason")) > 0))
 );
 -- At most one non-reversed payment per invoice; a transfer reference is used by at most one non-reversed payment.
 CREATE UNIQUE INDEX "OrganizationInvoicePayment_one_active_per_invoice_key" ON "OrganizationInvoicePayment"("invoiceId") WHERE "reversedAt" IS NULL;
@@ -274,15 +279,15 @@ CREATE CONSTRAINT TRIGGER "OrganizationInvoice_lines_match" AFTER INSERT ON "Org
 CREATE CONSTRAINT TRIGGER "OrganizationInvoiceLine_lines_match" AFTER INSERT ON "OrganizationInvoiceLine"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform_invoice_lines_match();
 
--- Payments: recorded only against a live numbered invoice, for its exact total and currency; afterwards only the reversal
--- fields may be set, once; never deleted.
+-- Payments: recorded only against a live, unpaid numbered invoice, for its exact total and currency, and never inserted
+-- already reversed; afterwards only the reversal fields may be set, once; never deleted.
 CREATE FUNCTION platform_payment_guard() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   inv "OrganizationInvoice"%ROWTYPE;
 BEGIN
   IF TG_OP = 'INSERT' THEN
     SELECT * INTO inv FROM "OrganizationInvoice" WHERE "id" = NEW."invoiceId" AND "organizationId" = NEW."organizationId";
-    IF NOT FOUND OR inv."number" IS NULL OR inv."voidedAt" IS NOT NULL
+    IF NOT FOUND OR inv."number" IS NULL OR inv."voidedAt" IS NOT NULL OR inv."paidAt" IS NOT NULL OR NEW."reversedAt" IS NOT NULL
        OR NEW."amount" <> inv."totalAmount" OR NEW."currency" <> inv."currency" THEN
       RAISE EXCEPTION 'platform_billing: a payment is for a live numbered invoice''s exact total and currency' USING ERRCODE = '23514';
     END IF;
@@ -312,7 +317,7 @@ BEGIN
   END IF;
   RETURN NULL;
 END $$;
-CREATE CONSTRAINT TRIGGER "OrganizationInvoice_paid_matches" AFTER UPDATE ON "OrganizationInvoice"
+CREATE CONSTRAINT TRIGGER "OrganizationInvoice_paid_matches" AFTER INSERT OR UPDATE ON "OrganizationInvoice"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform_invoice_paid_matches();
 CREATE CONSTRAINT TRIGGER "OrganizationInvoicePayment_paid_matches" AFTER INSERT OR UPDATE ON "OrganizationInvoicePayment"
   DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION platform_invoice_paid_matches();

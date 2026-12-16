@@ -2809,7 +2809,11 @@
   "billing": {
     "banner": {
       "due": "Tu cuenta está atrasada (desde {dueOn}). Por favor gestiona el pago antes del {deadline}.",
-      "graceExpired": "Tu cuenta está significativamente atrasada (desde {dueOn}). La fecha límite del {deadline} ya pasó — por favor contáctanos lo antes posible."
+      "graceExpired": "Tu cuenta está significativamente atrasada (desde {dueOn}). La fecha límite del {deadline} ya pasó — por favor contáctanos lo antes posible.",
+      "amountDue": "Monto adeudado: {amount} {currency}.",
+      "viewBilling": "Ver facturación",
+      "contactOwner": "Pedile al Dueño de tu academia que gestione el pago.",
+      "trialEnds": "Tu prueba gratuita termina el {date}. La facturación empieza al día siguiente."
     },
     "status": {
       "CURRENT": "Al día",
@@ -2957,7 +2961,7 @@
         "previewStale": "Algo cambió desde la vista previa (sedes, nombres o precios). Volvé a generar la vista previa antes de emitir.",
         "noBillableLocations": "Esta organización no tiene sedes facturables en ese período.",
         "noPrice": "No hay un precio vigente para ese período.",
-        "invalidPrice": "Ingresá precios como 35.00.",
+        "invalidPrice": "Ingresá precios como 35.00. El precio de la primera sede debe ser mayor que 0.",
         "noticeTooShort": "Un cambio de precio necesita al menos 30 días de aviso.",
         "priceDateTaken": "Ya hay un precio que rige desde esa fecha.",
         "priceNotCancellable": "Solo se puede cancelar un cambio de precio futuro que ninguna factura haya usado.",

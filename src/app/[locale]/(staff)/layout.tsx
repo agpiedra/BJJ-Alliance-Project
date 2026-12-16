@@ -16,8 +16,8 @@ import { NotificationBell } from "./dashboard/notification-bell";
 import { getMyNotifications, getUnreadCount } from "./dashboard/notification-actions";
 import { getOrganizationBranding } from "@/lib/branding/get-branding";
 import { BrandingScope } from "@/components/branding/branding-scope";
-import { resolveDirectorBillingBanner } from "@/lib/billing/banner";
-import { BillingBanner } from "./billing-banner";
+import { resolveDirectorBillingBanner, resolveOwnerTrialBanner } from "@/lib/billing/banner";
+import { BillingBanner, TrialEndingBanner } from "./billing-banner";
 
 /**
  * Persistent shell for every staff-facing page (brand redesign Task 2).
@@ -75,6 +75,8 @@ export default async function StaffLayout({ children }: { children: ReactNode })
   // narrower role check rather than reusing `context`'s truthiness alone.
   const canSeeBillingBanner = context && (context.organizationRole === "ADMIN" || context.organizationRole === "DIRECTOR");
   const billingBanner = canSeeBillingBanner ? await resolveDirectorBillingBanner(context) : null;
+  // Platform subscription M1a: the trial-ending notice is the Owner's only (resolveOwnerTrialBanner checks ADMIN itself).
+  const trialBanner = context && !billingBanner ? await resolveOwnerTrialBanner(context) : null;
 
   // Academy list for the switcher: every academy for ADMIN (org-scoped,
   // unfiltered by branch), or only the academies this DIRECTOR/INSTRUCTOR is
@@ -218,7 +220,17 @@ export default async function StaffLayout({ children }: { children: ReactNode })
             <NotificationBell organizationId={context.organizationId} initialNotifications={notifications} initialUnreadCount={unreadCount} />
           </StaffTopBar>
         )}
-        {billingBanner && <BillingBanner state={billingBanner.state} dueOn={billingBanner.dueOn} deadline={billingBanner.deadline} />}
+        {billingBanner && (
+          <BillingBanner
+            state={billingBanner.state}
+            dueOn={billingBanner.dueOn}
+            deadline={billingBanner.deadline}
+            amountDue={billingBanner.amountDue}
+            currency={billingBanner.currency}
+            isOwner={context?.organizationRole === "ADMIN"}
+          />
+        )}
+        {trialBanner && <TrialEndingBanner trialEndsOn={trialBanner.trialEndsOn} />}
         {children}
       </div>
     </SidebarProvider>
