@@ -118,28 +118,39 @@ async function conflictsWithIssuedInvoice(tx: Tx, organizationId: string, timezo
   return latest !== null && latest >= date;
 }
 
-async function loadPricingInputs(db: Tx | typeof prisma, organizationId: string): Promise<{ eligibility: EligibilityInput[]; prices: PriceInput[] }> {
+type PricingInputs = { eligibility: EligibilityInput[]; prices: PriceInput[] };
+
+/** Pricing inputs for several organizations in two queries (the platform list must not query per organization). */
+async function loadPricingInputsFor(db: Tx | typeof prisma, organizationIds: string[]): Promise<Map<string, PricingInputs>> {
   const [rows, priceRows] = await Promise.all([
     db.academyBillingEligibility.findMany({
-      where: { organizationId },
-      select: { academyId: true, eligibleFrom: true, eligibleUntil: true, academy: { select: { name: true, createdAt: true } } },
+      where: { organizationId: { in: organizationIds } },
+      select: { organizationId: true, academyId: true, eligibleFrom: true, eligibleUntil: true, academy: { select: { name: true, createdAt: true } } },
     }),
-    db.organizationSubscriptionPrice.findMany({ where: { organizationId } }),
+    db.organizationSubscriptionPrice.findMany({ where: { organizationId: { in: organizationIds } } }),
   ]);
-  return {
-    eligibility: rows.map((row) => ({
+  const byOrg = new Map<string, PricingInputs>(organizationIds.map((id) => [id, { eligibility: [], prices: [] }]));
+  for (const row of rows) {
+    byOrg.get(row.organizationId)?.eligibility.push({
       academyId: row.academyId,
       locationName: row.academy.name,
       academyCreatedAt: row.academy.createdAt,
       eligibleFrom: isoOf(row.eligibleFrom),
       eligibleUntil: row.eligibleUntil ? isoOf(row.eligibleUntil) : null,
-    })),
-    prices: priceRows.map((row) => ({
+    });
+  }
+  for (const row of priceRows) {
+    byOrg.get(row.organizationId)?.prices.push({
       effectiveFrom: isoOf(row.effectiveFrom),
       firstLocationPrice: row.firstLocationPrice.toString(),
       additionalLocationPrice: row.additionalLocationPrice.toString(),
-    })),
-  };
+    });
+  }
+  return byOrg;
+}
+
+async function loadPricingInputs(db: Tx | typeof prisma, organizationId: string): Promise<PricingInputs> {
+  return (await loadPricingInputsFor(db, [organizationId])).get(organizationId)!;
 }
 
 const money = (amount: string) => fromCents(toCents(amount));
@@ -916,4 +927,60 @@ export async function loadOwnerInvoices(organizationId: string, now?: DateTime):
     lines: invoice.lines.map((line) => ({ rateKind: line.rateKind, locationName: line.locationName, unitPrice: money(line.unitPrice.toString()) })),
     paymentReference: invoice.payments[0]?.reference ?? null,
   }));
+}
+
+/** Days ahead the platform list's "trial ending" filter looks (plan §9). */
+export const TRIAL_ENDING_WITHIN_DAYS = 7;
+
+export interface SubscriptionListFacts {
+  status: "TRIAL" | "ACTIVE" | "EXEMPT" | "ENDED";
+  trialEndsOn: IsoDate | null;
+  /** Locations on the next invoice; 0 when nothing is billable; null when not billing or no price applies. */
+  billableLocations: number | null;
+  nextInvoicePeriodStart: IsoDate | null;
+  nextInvoiceTotal: string | null;
+  trialEndingSoon: boolean;
+  trialEndedWithoutInvoice: boolean;
+}
+
+/**
+ * Platform list (plan §9): subscription facts for every listed organization in four queries, whatever the list length.
+ * Same estimate as the Owner page and the admin card (`nextInvoiceEstimate`), so the three never disagree.
+ */
+export async function loadSubscriptionListFacts(organizations: { id: string; timezone: string }[], now?: DateTime): Promise<Map<string, SubscriptionListFacts>> {
+  const ids = organizations.map((o) => o.id);
+  if (ids.length === 0) return new Map();
+  const [subscriptions, inputs, latest] = await Promise.all([
+    prisma.organizationSubscription.findMany({ where: { organizationId: { in: ids } }, select: { organizationId: true, status: true, trialEndsOn: true, billingAnchorOn: true } }),
+    loadPricingInputsFor(prisma, ids),
+    prisma.organizationInvoice.groupBy({ by: ["organizationId"], where: { organizationId: { in: ids }, number: { not: null }, voidedAt: null }, _max: { periodStart: true } }),
+  ]);
+  const timezoneOf = new Map(organizations.map((o) => [o.id, o.timezone]));
+  const latestOf = new Map(latest.map((row) => [row.organizationId, row._max.periodStart]));
+  const facts = new Map<string, SubscriptionListFacts>();
+  for (const sub of subscriptions) {
+    const timezone = timezoneOf.get(sub.organizationId)!;
+    const today = todayIn(timezone, now);
+    const latestDate = latestOf.get(sub.organizationId);
+    const latestIssued = latestDate ? toDateKey(latestDate, timezone) : null;
+    const trialEndsOn = sub.trialEndsOn ? isoOf(sub.trialEndsOn) : null;
+    const anchor = sub.billingAnchorOn ? isoOf(sub.billingAnchorOn) : null;
+    const billing = (sub.status === "TRIAL" || sub.status === "ACTIVE") && anchor !== null;
+    let estimate: ReturnType<typeof nextInvoiceEstimate> | null = null;
+    if (billing && anchor) {
+      const { eligibility, prices } = inputs.get(sub.organizationId)!;
+      estimate = nextInvoiceEstimate(anchor, latestIssued, eligibility, prices, today);
+    }
+    const computed = estimate?.computed;
+    facts.set(sub.organizationId, {
+      status: sub.status,
+      trialEndsOn,
+      billableLocations: !computed ? null : computed.ok ? computed.draft.lines.length : computed.error === "noBillableLocations" ? 0 : null,
+      nextInvoicePeriodStart: estimate?.periodStart ?? null,
+      nextInvoiceTotal: computed?.ok ? computed.draft.total : null,
+      trialEndingSoon: sub.status === "TRIAL" && trialEndsOn !== null && trialEndsOn >= today && trialEndsOn <= addDays(today, TRIAL_ENDING_WITHIN_DAYS),
+      trialEndedWithoutInvoice: billing && trialEndsOn !== null && trialEndsOn < today && latestIssued === null,
+    });
+  }
+  return facts;
 }

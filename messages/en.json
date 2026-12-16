@@ -2521,7 +2521,10 @@
         "students": "Students (active/total)",
         "attendance30d": "Attendance (30d)",
         "billing": "Billing",
-        "actions": "Actions"
+        "actions": "Actions",
+        "billableLocations": "Billable locations",
+        "nextInvoice": "Next invoice",
+        "outstanding": "Outstanding"
       },
       "rowActions": {
         "suspend": "Suspend",
@@ -2673,7 +2676,16 @@
           "unavailable": "The invitation was no longer usable when checked after sending, so its link does not work. Use “Resend invitation” on the organization’s page.",
           "failed": "The invitation records could not be updated after sending, so it is not known whether its link works. Check the organization’s page before resending."
         }
-      }
+      },
+      "filterAllSubscription": "All subscriptions",
+      "filterTrialEnding": "Trial ends within 7 days",
+      "filterTrialEnded": "Trial ended, no invoice",
+      "filterExempt": "Exempt",
+      "filterZeroBillable": "0 billable locations",
+      "noSubscription": "No subscription",
+      "exempt": "Exempt",
+      "nextInvoiceFrom": "{total} from {date}",
+      "plusNotRecorded": "+ amount not recorded"
     },
     "admins": {
       "heading": "Platform admins",
@@ -2813,7 +2825,8 @@
       "amountDue": "Amount due: {amount} {currency}.",
       "viewBilling": "View billing",
       "contactOwner": "Please ask your academy's Owner to arrange payment.",
-      "trialEnds": "Your free trial ends on {date}. Billing starts the next day."
+      "trialEnds": "Your free trial ends on {date}. Billing starts the next day.",
+      "multipleDeadlines": "Several invoices are overdue with different deadlines; the earliest is shown."
     },
     "status": {
       "CURRENT": "Current",
@@ -3012,6 +3025,10 @@
         "quoteReference": "Quote {number} as the transfer reference.",
         "paidOnRef": "Paid on {date} (reference {reference})",
         "paidOn": "Paid on {date}"
+      },
+      "howToPay": {
+        "heading": "How to pay",
+        "notConfigured": "Payment instructions aren't available yet. Please contact Matroom support to arrange payment."
       }
     }
   },

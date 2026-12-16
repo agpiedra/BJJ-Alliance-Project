@@ -322,7 +322,7 @@ describe("MULTI_ACADEMY_AND_KIDS_BELTS.md Phase 6 billing", () => {
     expect(banner).not.toBeNull();
     const keys = Object.keys(banner!);
     // Platform subscription M1a added the overdue amount, as text (null for a legacy invoice with no recorded amount).
-    expect(keys).toEqual(["state", "dueOn", "deadline", "amountDue", "currency"]);
+    expect(keys).toEqual(["state", "dueOn", "deadline", "multipleDeadlines", "amountDue", "currency"]);
     expect(banner!.amountDue).toBeNull();
     expect(keys).not.toContain("graceDays");
     expect(keys).not.toContain("graceDaysApplied");

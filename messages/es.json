@@ -2521,7 +2521,10 @@
         "students": "Alumnos (activos/total)",
         "attendance30d": "Asistencia (30d)",
         "billing": "Facturación",
-        "actions": "Acciones"
+        "actions": "Acciones",
+        "billableLocations": "Sedes facturables",
+        "nextInvoice": "Próxima factura",
+        "outstanding": "Pendiente"
       },
       "rowActions": {
         "suspend": "Suspender",
@@ -2673,7 +2676,16 @@
           "unavailable": "La invitación ya no se podía usar al comprobarla después del envío, así que su enlace no funciona. Usa “Reenviar invitación” en la página de la organización.",
           "failed": "No se pudieron actualizar los registros de la invitación después del envío, así que no se sabe si su enlace funciona. Revisa la página de la organización antes de reenviar."
         }
-      }
+      },
+      "filterAllSubscription": "Todas las suscripciones",
+      "filterTrialEnding": "Prueba termina en 7 días o menos",
+      "filterTrialEnded": "Prueba terminada, sin factura",
+      "filterExempt": "Exenta",
+      "filterZeroBillable": "0 sedes facturables",
+      "noSubscription": "Sin suscripción",
+      "exempt": "Exenta",
+      "nextInvoiceFrom": "{total} desde el {date}",
+      "plusNotRecorded": "+ monto no registrado"
     },
     "admins": {
       "heading": "Administradores de plataforma",
@@ -2813,7 +2825,8 @@
       "amountDue": "Monto adeudado: {amount} {currency}.",
       "viewBilling": "Ver facturación",
       "contactOwner": "Pedile al Dueño de tu academia que gestione el pago.",
-      "trialEnds": "Tu prueba gratuita termina el {date}. La facturación empieza al día siguiente."
+      "trialEnds": "Tu prueba gratuita termina el {date}. La facturación empieza al día siguiente.",
+      "multipleDeadlines": "Hay varias facturas atrasadas con fechas límite distintas; se muestra la más temprana."
     },
     "status": {
       "CURRENT": "Al día",
@@ -3012,6 +3025,10 @@
         "quoteReference": "Indicá {number} como referencia de la transferencia.",
         "paidOnRef": "Pagada el {date} (referencia {reference})",
         "paidOn": "Pagada el {date}"
+      },
+      "howToPay": {
+        "heading": "Cómo pagar",
+        "notConfigured": "Las instrucciones de pago aún no están disponibles. Contactá al soporte de Matroom para coordinar el pago."
       }
     }
   },

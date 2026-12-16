@@ -163,3 +163,13 @@ export function normalizePaymentReference(reference: string): string | null {
 export function formatInvoiceNumber(year: number, sequence: bigint | number): string {
   return `MTR-${year}-${String(sequence).padStart(6, "0")}`;
 }
+
+/**
+ * The optional `BILLING_PAYMENT_INSTRUCTIONS` setting (plan §8): plain text shown to the Owner, never HTML. Blank or unset
+ * gives null, and the page shows a localized fallback. A literal "\n" becomes a line break, since hosted settings are
+ * usually single-line.
+ */
+export function paymentInstructions(raw: string | undefined): string | null {
+  const text = raw?.replace(/\\n/g, "\n").trim();
+  return text ? text : null;
+}

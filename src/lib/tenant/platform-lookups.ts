@@ -3,7 +3,10 @@ import { assertTransactionTimeouts } from "@/lib/db/transaction-timeouts";
 import { deriveInitials, resolvePrimaryTheme, resolveSidebarTheme, type ResolvedPrimaryTheme, type ResolvedSidebarTheme } from "@/lib/theme";
 import { MATROOM_DEFAULT_BRANDING } from "@/lib/branding/default-palette";
 import { resolveDefaultBrandingVariant } from "@/lib/branding/resolve-default-variant";
+import { DateTime } from "luxon";
 import { resolveInvoiceState, isUnreviewed } from "@/lib/billing/deadline";
+import { loadSubscriptionListFacts, type SubscriptionListFacts } from "@/lib/billing/subscription-service";
+import { fromCents, toCents } from "@/lib/billing/subscription-pricing";
 import type { Academy, OrganizationStatus, Prisma } from "@/generated/prisma/client";
 
 /**
@@ -425,6 +428,12 @@ export interface PlatformOrganizationSummary {
    * own `isUnreviewed`. */
   billingState: "DUE" | "GRACE_EXPIRED" | null;
   billingUnreviewed: boolean;
+  /** Platform subscription M1a (plan §9): null when the organization has no subscription (legacy billing only). */
+  subscription: SubscriptionListFacts | null;
+  /** Sum of every unpaid, unvoided invoice's recorded total, as text; null when there is none with an amount. */
+  outstandingAmount: string | null;
+  /** True when an open legacy invoice has no recorded amount: the sum above leaves it out. */
+  outstandingIncludesUnrecorded: boolean;
 }
 
 export interface PlatformOrganizationFilters {
@@ -436,8 +445,12 @@ export interface PlatformOrganizationFilters {
    * applied after the derived billing state is computed, since it can't be
    * expressed as a Prisma `where` clause (it depends on a per-organization
    * calculation, not a stored column). */
-  billing?: "DUE" | "GRACE_EXPIRED" | "unreviewed";
+  billing?: PlatformBillingFilter;
 }
+
+/** Overdue filters (Phase 6) plus the platform subscription filters (M1a plan §9). */
+export const PLATFORM_BILLING_FILTERS = ["DUE", "GRACE_EXPIRED", "unreviewed", "trialEnding", "trialEnded", "exempt", "zeroBillable"] as const;
+export type PlatformBillingFilter = (typeof PLATFORM_BILLING_FILTERS)[number];
 
 /**
  * `/platform/organizations` — list, filtered by status/country and searched
@@ -448,6 +461,7 @@ export interface PlatformOrganizationFilters {
  */
 export async function listOrganizationsForPlatformAdmin(
   filters: PlatformOrganizationFilters = {},
+  now: DateTime = DateTime.now(),
 ): Promise<PlatformOrganizationSummary[]> {
   const where: Prisma.OrganizationWhereInput = {};
   if (filters.status) where.status = filters.status;
@@ -479,7 +493,7 @@ export async function listOrganizationsForPlatformAdmin(
       _count: { select: { academies: true, students: true } },
       invoices: {
         where: { paidAt: null, voidedAt: null },
-        select: { dueOn: true, graceDaysApplied: true, graceExtensionDays: true, paidAt: true, voidedAt: true, reviewAcknowledgedForFlaggedOn: true },
+        select: { dueOn: true, graceDaysApplied: true, graceExtensionDays: true, paidAt: true, voidedAt: true, reviewAcknowledgedForFlaggedOn: true, totalAmount: true },
       },
     },
   });
@@ -487,7 +501,7 @@ export async function listOrganizationsForPlatformAdmin(
   const organizationIds = organizations.map((organization) => organization.id);
   const windowStart = new Date(Date.now() - THIRTY_DAYS_MS);
 
-  const [activeStudentGroups, attendanceGroups, lastActivityGroups] = await Promise.all([
+  const [activeStudentGroups, attendanceGroups, lastActivityGroups, subscriptionFacts] = await Promise.all([
     unscopedPrisma.student.groupBy({
       by: ["organizationId"],
       where: { organizationId: { in: organizationIds }, status: "ACTIVE" },
@@ -503,6 +517,7 @@ export async function listOrganizationsForPlatformAdmin(
       where: { organizationId: { in: organizationIds }, voidedAt: null },
       _max: { occurredAt: true },
     }),
+    loadSubscriptionListFacts(organizations, now),
   ]);
 
   const activeStudentsByOrg = new Map(activeStudentGroups.map((g) => [g.organizationId, g._count._all]));
@@ -512,12 +527,16 @@ export async function listOrganizationsForPlatformAdmin(
   const summaries = organizations.map((organization) => {
     let billingState: "DUE" | "GRACE_EXPIRED" | null = null;
     let billingUnreviewed = false;
+    let outstandingCents = 0;
+    let outstandingIncludesUnrecorded = false;
     for (const invoice of organization.invoices) {
-      const state = resolveInvoiceState(invoice, organization.timezone);
+      if (invoice.totalAmount === null) outstandingIncludesUnrecorded = true;
+      else outstandingCents += toCents(invoice.totalAmount.toString());
+      const state = resolveInvoiceState(invoice, organization.timezone, now);
       if (state === "CURRENT") continue;
       if (!billingState || (state === "GRACE_EXPIRED" && billingState === "DUE")) {
         billingState = state;
-        billingUnreviewed = state === "GRACE_EXPIRED" && isUnreviewed(invoice, organization.timezone);
+        billingUnreviewed = state === "GRACE_EXPIRED" && isUnreviewed(invoice, organization.timezone, now);
       }
     }
 
@@ -538,12 +557,28 @@ export async function listOrganizationsForPlatformAdmin(
       lastActivityAt: lastActivityByOrg.get(organization.id) ?? null,
       billingState,
       billingUnreviewed,
+      subscription: subscriptionFacts.get(organization.id) ?? null,
+      outstandingAmount: outstandingCents > 0 ? fromCents(outstandingCents) : null,
+      outstandingIncludesUnrecorded,
     };
   });
 
-  if (!filters.billing) return summaries;
-  if (filters.billing === "unreviewed") return summaries.filter((s) => s.billingUnreviewed);
-  return summaries.filter((s) => s.billingState === filters.billing);
+  switch (filters.billing) {
+    case undefined:
+      return summaries;
+    case "unreviewed":
+      return summaries.filter((s) => s.billingUnreviewed);
+    case "trialEnding":
+      return summaries.filter((s) => s.subscription?.trialEndingSoon);
+    case "trialEnded":
+      return summaries.filter((s) => s.subscription?.trialEndedWithoutInvoice);
+    case "exempt":
+      return summaries.filter((s) => s.subscription?.status === "EXEMPT");
+    case "zeroBillable":
+      return summaries.filter((s) => s.subscription?.billableLocations === 0);
+    default:
+      return summaries.filter((s) => s.billingState === filters.billing);
+  }
 }
 
 export interface PlatformOverview {

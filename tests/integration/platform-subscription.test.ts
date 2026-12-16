@@ -58,10 +58,10 @@ afterAll(async () => {
   await prisma.user.deleteMany({ where: { id: { in: userIds } } });
 });
 
-async function makeOrg(locations: string[], status: "ACTIVE" | "PENDING" = "ACTIVE") {
+async function makeOrg(locations: string[], status: "ACTIVE" | "PENDING" = "ACTIVE", timezone = TZ) {
   const s = uniq();
   const org = await prisma.organization.create({
-    data: { slug: `m1a-${s}`, name: `M1a ${s}`, status, timezone: TZ, city: "Test City", country: "Costa Rica", contactEmail: `m1a-owner-${s}@example.test` },
+    data: { slug: `m1a-${s}`, name: `M1a ${s}`, status, timezone, city: "Test City", country: "Costa Rica", contactEmail: `m1a-owner-${s}@example.test` },
   });
   orgIds.push(org.id);
   const academies = [];
@@ -669,7 +669,105 @@ describe("corrections: banners (plan §8)", () => {
     await issued(org.id, "2027-01-31");
     await issued(org.id, "2027-02-28");
     const banner = await bannerModule.resolveDirectorBillingBanner(ownerContext(org.id), at("2027-03-10"));
-    expect(banner).toEqual({ state: "GRACE_EXPIRED", dueOn: "2027-01-31", deadline: "2027-02-05", amountDue: "120.00", currency: "USD" });
+    expect(banner).toEqual({ state: "GRACE_EXPIRED", dueOn: "2027-01-31", deadline: "2027-02-05", multipleDeadlines: true, amountDue: "120.00", currency: "USD" });
     expect(Object.values(banner!).some((value) => typeof value === "number")).toBe(false);
+  });
+});
+
+const lookups = await import("../../src/lib/tenant/platform-lookups");
+const pricing = await import("../../src/lib/billing/subscription-pricing");
+
+describe("final round: overdue banner deadlines and dates", () => {
+  it("two DUE invoices: the earliest deadline is shown, never an older invoice's extended one", async () => {
+    const { org } = await billingOrg(["A"]);
+    const older = await issued(org.id, "2027-01-31");
+    await issued(org.id, "2027-02-28");
+    // The older invoice was given 30 more days: its deadline (03-07) is later than the newer one's (03-05).
+    await prisma.organizationInvoice.update({ where: { id: older.invoiceId }, data: { graceExtensionDays: 30 } });
+    const banner = await bannerModule.resolveDirectorBillingBanner(ownerContext(org.id), at("2027-03-04"));
+    expect(banner).toMatchObject({ state: "DUE", dueOn: "2027-01-31", deadline: "2027-03-05", multipleDeadlines: true, amountDue: "70.00" });
+  });
+
+  it("two expired invoices: the earliest passed deadline is shown", async () => {
+    const { org } = await billingOrg(["A"]);
+    const older = await issued(org.id, "2027-01-31");
+    await issued(org.id, "2027-02-28");
+    await prisma.organizationInvoice.update({ where: { id: older.invoiceId }, data: { graceExtensionDays: 30 } });
+    const banner = await bannerModule.resolveDirectorBillingBanner(ownerContext(org.id), at("2027-03-10"));
+    expect(banner).toMatchObject({ state: "GRACE_EXPIRED", dueOn: "2027-01-31", deadline: "2027-03-05", multipleDeadlines: true });
+  });
+
+  it("one overdue invoice: a single deadline, not flagged as several", async () => {
+    const { org } = await billingOrg(["A"]);
+    await issued(org.id, "2027-01-31");
+    const banner = await bannerModule.resolveDirectorBillingBanner(ownerContext(org.id), at("2027-02-03"));
+    expect(banner).toMatchObject({ state: "DUE", dueOn: "2027-01-31", deadline: "2027-02-05", multipleDeadlines: false });
+  });
+
+  it("dates are the organization's calendar dates, also at a positive UTC offset", async () => {
+    const tokyo = (iso: string) => DateTime.fromISO(`${iso}T12:00`, { zone: "Asia/Tokyo" });
+    const { org } = await makeOrg(["A"], "ACTIVE", "Asia/Tokyo");
+    expect(await svc.startSubscription(org.id, ACTOR, { mode: "NO_TRIAL", startsOn: "2027-01-31" }, tokyo("2027-01-31"))).toEqual({ ok: true });
+    const preview = await svc.previewInvoice(org.id, "2027-01-31");
+    if (!preview.ok) throw new Error(preview.error);
+    const result = await svc.issueInvoice(org.id, ACTOR, { periodStart: "2027-01-31", fingerprint: preview.preview.draft.fingerprint }, tokyo("2027-01-31"));
+    expect(result.ok).toBe(true);
+    const banner = await bannerModule.resolveDirectorBillingBanner(ownerContext(org.id), tokyo("2027-02-03"));
+    expect(banner).toMatchObject({ state: "DUE", dueOn: "2027-01-31", deadline: "2027-02-05" });
+  });
+});
+
+describe("final round: payment instructions", () => {
+  it("unset or blank gives null (the page shows the fallback); a literal \\n becomes a line break", () => {
+    expect(pricing.paymentInstructions(undefined)).toBeNull();
+    expect(pricing.paymentInstructions("   ")).toBeNull();
+    expect(pricing.paymentInstructions("  Bank: EXAMPLE BANK\\nAccount: 000-PLACEHOLDER  ")).toBe("Bank: EXAMPLE BANK\nAccount: 000-PLACEHOLDER");
+  });
+});
+
+describe("final round: platform organization list", () => {
+  type Billing = NonNullable<Parameters<typeof lookups.listOrganizationsForPlatformAdmin>[0]>["billing"];
+  const list = (billing: Billing, now: DateTime) => lookups.listOrganizationsForPlatformAdmin({ search: "m1a-", billing }, now);
+  const ids = (rows: { id: string }[]) => rows.map((r) => r.id);
+
+  it("trial ending within 7 days, then trial ended without an invoice", async () => {
+    const { org } = await makeOrg(["A"]);
+    expect(await svc.startSubscription(org.id, ACTOR, { mode: "TRIAL", startsOn: "2027-01-01" }, at("2027-01-01"))).toEqual({ ok: true });
+    expect(ids(await list("trialEnding", at("2027-01-22")))).not.toContain(org.id); // 8 days left
+    expect(ids(await list("trialEnding", at("2027-01-23")))).toContain(org.id);
+    expect(ids(await list("trialEnded", at("2027-01-30")))).not.toContain(org.id); // last trial day
+    expect(ids(await list("trialEnded", at("2027-02-02")))).toContain(org.id);
+    expect(ids(await list("trialEnding", at("2027-02-02")))).not.toContain(org.id);
+    await issued(org.id, "2027-01-31");
+    expect(ids(await list("trialEnded", at("2027-02-02")))).not.toContain(org.id);
+  });
+
+  it("EXEMPT and zero billable locations are their own filters", async () => {
+    const exempt = (await makeOrg(["A"])).org;
+    expect(await svc.startSubscription(exempt.id, ACTOR, { mode: "EXEMPT", startsOn: "2027-01-31" }, at("2027-01-31"))).toEqual({ ok: true });
+    const empty = (await billingOrg([])).org;
+    const billed = (await billingOrg(["A"])).org;
+    const now = at("2027-02-01");
+    expect(ids(await list("exempt", now))).toContain(exempt.id);
+    expect(ids(await list("exempt", now))).not.toContain(billed.id);
+    expect(ids(await list("zeroBillable", now))).toContain(empty.id);
+    expect(ids(await list("zeroBillable", now))).not.toContain(billed.id);
+    expect(ids(await list("zeroBillable", now))).not.toContain(exempt.id);
+  });
+
+  it("columns: billable locations, next invoice total and outstanding amount, as text", async () => {
+    const { org } = await billingOrg(["A", "B"]);
+    await issued(org.id, "2027-01-31");
+    const row = (await list(undefined, at("2027-02-03"))).find((r) => r.id === org.id)!;
+    expect(row.subscription).toMatchObject({ status: "ACTIVE", billableLocations: 2, nextInvoicePeriodStart: "2027-02-28", nextInvoiceTotal: "60.00" });
+    expect(row.outstandingAmount).toBe("60.00");
+    expect(row.outstandingIncludesUnrecorded).toBe(false);
+  });
+
+  it("existing filters still work alongside: status, search and the overdue filter", async () => {
+    const { org } = await billingOrg(["A"]);
+    await issued(org.id, "2027-01-31");
+    expect(ids(await lookups.listOrganizationsForPlatformAdmin({ search: org.slug, billing: "DUE" }, at("2027-02-03")))).toEqual([org.id]);
+    expect(ids(await lookups.listOrganizationsForPlatformAdmin({ search: org.slug, status: "PENDING" }, at("2027-02-03")))).toEqual([]);
   });
 });

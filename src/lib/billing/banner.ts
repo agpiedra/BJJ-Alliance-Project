@@ -1,7 +1,7 @@
 import { DateTime } from "luxon";
 import type { Currency } from "@/generated/prisma/client";
 import { prisma } from "@/lib/prisma";
-import { resolveInvoiceState, graceEndsOn, type InvoiceState } from "./deadline";
+import { resolveInvoiceState, graceEndsOn, toDateKey, type InvoiceState } from "./deadline";
 import { addDays, fromCents, toCents } from "./subscription-pricing";
 import type { AccessContext } from "@/lib/tenant/types";
 
@@ -19,8 +19,11 @@ import type { AccessContext } from "@/lib/tenant/types";
  */
 export interface DirectorBillingBanner {
   state: Extract<InvoiceState, "DUE" | "GRACE_EXPIRED">;
-  dueOn: string; // ISO calendar date
-  deadline: string; // ISO calendar date — graceEndsOn, the last day of grace
+  dueOn: string; // ISO calendar date (organization time zone) of the earliest overdue invoice
+  /** ISO calendar date: the earliest last day of grace among the invoices in `state`, never a later one. */
+  deadline: string;
+  /** True when the overdue invoices have more than one deadline: the banner then says only the earliest is shown. */
+  multipleDeadlines: boolean;
   /**
    * Platform subscription M1a (plan §8): the sum of every overdue invoice's total, as text ("120.00"), never a number.
    * null when any overdue invoice is a legacy one with no recorded amount: a partial sum would understate what is owed.
@@ -55,7 +58,7 @@ export async function resolveDirectorBillingBanner(context: AccessContext, now: 
     select: { dueOn: true, graceDaysApplied: true, graceExtensionDays: true, paidAt: true, voidedAt: true, totalAmount: true, currency: true },
   });
 
-  let mostUrgent: { state: InvoiceState; dueOn: Date; deadline: string } | null = null;
+  const overdue: { state: InvoiceState; dueOn: string; deadline: string }[] = [];
   let dueCents: number | null = 0;
   const currencies = new Set<Currency>();
   for (const invoice of openInvoices) {
@@ -66,18 +69,20 @@ export async function resolveDirectorBillingBanner(context: AccessContext, now: 
       if (dueCents !== null) dueCents += toCents(invoice.totalAmount.toString());
       currencies.add(invoice.currency);
     }
-    // GRACE_EXPIRED outranks DUE — if any invoice is expired, that's the one worth surfacing.
-    if (!mostUrgent || (state === "GRACE_EXPIRED" && mostUrgent.state === "DUE")) {
-      mostUrgent = { state, dueOn: invoice.dueOn, deadline: graceEndsOn(invoice, organization.timezone).toISODate()! };
-    }
+    overdue.push({ state, dueOn: toDateKey(invoice.dueOn, organization.timezone), deadline: graceEndsOn(invoice, organization.timezone).toISODate()! });
   }
 
-  if (!mostUrgent) return null;
+  if (overdue.length === 0) return null;
+  // GRACE_EXPIRED outranks DUE. Within that state the EARLIEST deadline is the one that applies: an older invoice with an
+  // extension can have a later deadline than a newer one, and naming it would understate the urgency.
+  const state = overdue.some((o) => o.state === "GRACE_EXPIRED") ? "GRACE_EXPIRED" : "DUE";
+  const earliest = (values: string[]) => values.reduce((a, b) => (b < a ? b : a));
 
   return {
-    state: mostUrgent.state as Extract<InvoiceState, "DUE" | "GRACE_EXPIRED">,
-    dueOn: mostUrgent.dueOn.toISOString().slice(0, 10),
-    deadline: mostUrgent.deadline,
+    state,
+    dueOn: earliest(overdue.map((o) => o.dueOn)),
+    deadline: earliest(overdue.filter((o) => o.state === state).map((o) => o.deadline)),
+    multipleDeadlines: new Set(overdue.map((o) => o.deadline)).size > 1,
     amountDue: dueCents !== null && currencies.size === 1 ? fromCents(dueCents) : null,
     currency: dueCents !== null && currencies.size === 1 ? [...currencies][0] : null,
   };

@@ -17,6 +17,7 @@ export async function BillingBanner({
   state,
   dueOn,
   deadline,
+  multipleDeadlines,
   amountDue,
   currency,
   isOwner,
@@ -24,6 +25,8 @@ export async function BillingBanner({
   state: "DUE" | "GRACE_EXPIRED";
   dueOn: string;
   deadline: string;
+  /** Several overdue invoices with different deadlines: say that only the earliest is shown. */
+  multipleDeadlines: boolean;
   /** Platform subscription M1a (plan §8): the overdue total as text, or null when it isn't known. */
   amountDue: string | null;
   currency: Currency | null;
@@ -41,6 +44,7 @@ export async function BillingBanner({
       )}
     >
       {t(state === "GRACE_EXPIRED" ? "graceExpired" : "due", { dueOn, deadline })}
+      {multipleDeadlines && <> {t("multipleDeadlines")}</>}
       {amountDue && currency && <> {t("amountDue", { amount: formatExactMoney(amountDue, currency, locale), currency })}</>}{" "}
       {isOwner ? (
         <a href={`/${locale}/billing`} className="font-medium underline underline-offset-2">

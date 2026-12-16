@@ -225,6 +225,7 @@ export default async function StaffLayout({ children }: { children: ReactNode })
             state={billingBanner.state}
             dueOn={billingBanner.dueOn}
             deadline={billingBanner.deadline}
+            multipleDeadlines={billingBanner.multipleDeadlines}
             amountDue={billingBanner.amountDue}
             currency={billingBanner.currency}
             isOwner={context?.organizationRole === "ADMIN"}

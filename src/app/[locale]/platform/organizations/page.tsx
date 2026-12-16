@@ -11,7 +11,8 @@ import {
   DataTableHeaderRow,
   DataTableRow,
 } from "@/components/ui/data-table";
-import { listOrganizationsForPlatformAdmin } from "@/lib/tenant/platform-lookups";
+import { listOrganizationsForPlatformAdmin, PLATFORM_BILLING_FILTERS, type PlatformBillingFilter } from "@/lib/tenant/platform-lookups";
+import { formatExactMoney } from "@/lib/payments/format-money";
 import type { OrganizationStatus } from "@/generated/prisma/client";
 import { RowActions } from "./row-actions";
 import { InvitationFeedbackNotice } from "./invitation-feedback-notice";
@@ -51,7 +52,9 @@ export default async function PlatformOrganizationsPage({
   const tBillingStatus = await getTranslations("billing.status");
 
   const status = query.status && query.status !== "ALL" ? (query.status as OrganizationStatus) : undefined;
-  const billing = query.billing && query.billing !== "ALL" ? (query.billing as "DUE" | "GRACE_EXPIRED" | "unreviewed") : undefined;
+  // The URL is untrusted: an unknown value is no filter, never a cast.
+  const billing = PLATFORM_BILLING_FILTERS.find((value): value is PlatformBillingFilter => value === query.billing);
+  const usd = (amount: string) => formatExactMoney(amount, "USD", locale);
   const organizations = await listOrganizationsForPlatformAdmin({
     status,
     country: query.country || undefined,
@@ -93,6 +96,10 @@ export default async function PlatformOrganizationsPage({
             <option value="DUE">{t("filterBillingDue")}</option>
             <option value="GRACE_EXPIRED">{t("filterBillingGraceExpired")}</option>
             <option value="unreviewed">{t("filterBillingUnreviewed")}</option>
+            <option value="trialEnding">{t("filterTrialEnding")}</option>
+            <option value="trialEnded">{t("filterTrialEnded")}</option>
+            <option value="exempt">{t("filterExempt")}</option>
+            <option value="zeroBillable">{t("filterZeroBillable")}</option>
           </FilterBarSelect>
           <button type="submit" className="text-sm underline">
             {t("applyFilters")}
@@ -113,6 +120,9 @@ export default async function PlatformOrganizationsPage({
               <DataTableHeaderCell>{t("columns.students")}</DataTableHeaderCell>
               <DataTableHeaderCell>{t("columns.attendance30d")}</DataTableHeaderCell>
               <DataTableHeaderCell>{t("columns.billing")}</DataTableHeaderCell>
+              <DataTableHeaderCell>{t("columns.billableLocations")}</DataTableHeaderCell>
+              <DataTableHeaderCell>{t("columns.nextInvoice")}</DataTableHeaderCell>
+              <DataTableHeaderCell>{t("columns.outstanding")}</DataTableHeaderCell>
               <DataTableHeaderCell>{t("columns.actions")}</DataTableHeaderCell>
             </DataTableHeaderRow>
           </DataTableHead>
@@ -146,6 +156,18 @@ export default async function PlatformOrganizationsPage({
                   ) : (
                     <Pill variant="ok">{tBillingStatus("CURRENT")}</Pill>
                   )}
+                </DataTableCell>
+                <DataTableCell>
+                  {!organization.subscription ? t("noSubscription") : organization.subscription.status === "EXEMPT" ? t("exempt") : (organization.subscription.billableLocations ?? "—")}
+                </DataTableCell>
+                <DataTableCell>
+                  {organization.subscription?.nextInvoiceTotal && organization.subscription.nextInvoicePeriodStart
+                    ? t("nextInvoiceFrom", { total: usd(organization.subscription.nextInvoiceTotal), date: organization.subscription.nextInvoicePeriodStart })
+                    : "—"}
+                </DataTableCell>
+                <DataTableCell>
+                  {organization.outstandingAmount ? `${usd(organization.outstandingAmount)} USD` : organization.outstandingIncludesUnrecorded ? "" : "—"}
+                  {organization.outstandingIncludesUnrecorded && <div className="text-xs text-muted-foreground">{t("plusNotRecorded")}</div>}
                 </DataTableCell>
                 <DataTableCell>
                   <RowActions organizationId={organization.id} status={organization.status} />

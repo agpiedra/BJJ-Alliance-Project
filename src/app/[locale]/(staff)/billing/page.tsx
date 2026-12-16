@@ -4,6 +4,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Pill } from "@/components/ui/pill";
 import { formatExactMoney } from "@/lib/payments/format-money";
 import { loadOwnerBillingView, loadOwnerInvoices } from "@/lib/billing/subscription-service";
+import { paymentInstructions } from "@/lib/billing/subscription-pricing";
 
 export const dynamic = "force-dynamic";
 
@@ -86,6 +87,20 @@ export default async function OwnerBillingPage() {
               <p className="text-muted-foreground">{view.nextInvoice.reason === "noBillableLocations" ? tp("noBillableLocations") : t("next.noPrice")}</p>
             )}
             {view.additionsBilledFrom && <p className="text-muted-foreground">{tp("nextPeriodNote", { date: view.additionsBilledFrom })}</p>}
+          </CardContent>
+        </Card>
+      )}
+
+      {invoices.some((invoice) => !invoice.paid && !invoice.voided) && (
+        <Card>
+          <CardHeader>
+            <CardTitle>{t("howToPay.heading")}</CardTitle>
+          </CardHeader>
+          <CardContent className="text-sm">
+            {/* Plain text, rendered as text (never HTML); line breaks kept. */}
+            <p className="whitespace-pre-line" data-testid="payment-instructions">
+              {paymentInstructions(process.env.BILLING_PAYMENT_INSTRUCTIONS) ?? t("howToPay.notConfigured")}
+            </p>
           </CardContent>
         </Card>
       )}
