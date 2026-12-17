@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { stubProductionEmailPolicy } from "../helpers/email-policy";
 import { getTestPrismaClient } from "../helpers/test-db";
 import { hashSecret } from "../../src/lib/crypto";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 /**
  * The platform panel's "Resend invitation" result: approveOrganizationAction → approveOrganization →
@@ -147,6 +148,7 @@ afterAll(async () => {
   await prisma.invitation.deleteMany({ where: { organizationId: { in: cleanupOrgIds } } });
   await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: cleanupOrgIds } } });
   await prisma.paymentPlan.deleteMany({ where: { organizationId: { in: cleanupOrgIds } } });
+  await deletePlatformBillingForTest(prisma, cleanupOrgIds);
   await prisma.academy.deleteMany({ where: { organizationId: { in: cleanupOrgIds } } });
   await prisma.organization.deleteMany({ where: { id: { in: cleanupOrgIds } } });
   await prisma.user.deleteMany({ where: { email: { in: cleanupEmails } } });

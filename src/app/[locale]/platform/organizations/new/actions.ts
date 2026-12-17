@@ -7,6 +7,7 @@ import { formDataToObject } from "@/lib/form-data";
 import { CURRENCIES } from "@/lib/payments/format-money";
 import { seedOrganizationDefaults } from "@/lib/organizations/seed-defaults";
 import { approveOrganization } from "@/lib/organizations/approve-organization";
+import { startTrialOnApproval } from "@/lib/billing/subscription-service";
 import { findAccountByEmail } from "@/lib/auth/account-by-email";
 import { invitationReportOf, type InvitationReport } from "@/lib/organizations/invitation-feedback";
 import type { ActionState } from "@/lib/action-state";
@@ -97,6 +98,8 @@ export async function createOrganizationManually(
       },
     });
     await seedOrganizationDefaults(tx, created.id, data.promotionMode);
+    // A new organization starts its 30-day platform trial at creation, as an approved registration does (D-M1).
+    await startTrialOnApproval(tx, created.id, created.timezone, auth.context.actorUserId);
     await tx.auditLog.create({
       data: {
         actorId: auth.context.actorUserId,

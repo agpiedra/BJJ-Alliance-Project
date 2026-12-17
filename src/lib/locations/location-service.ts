@@ -7,6 +7,7 @@ import { lockOrganizationGate } from "@/lib/dues/activation-gate";
 import { resolveAcademyBySlug } from "@/lib/tenant/platform-lookups";
 import { Prisma } from "@/generated/prisma/client";
 import type { TenantContext } from "@/lib/tenant/types";
+import { addEligibilityForNewAcademy } from "@/lib/billing/subscription-service";
 
 /**
  * Adding a location, as a plain function over a resolved `TenantContext` — the
@@ -78,7 +79,7 @@ export async function createLocationForOwner(context: TenantContext, input: NewL
 
     const organization = await tx.organization.findUniqueOrThrow({
       where: { id: organizationId },
-      select: { slug: true, defaultLocale: true },
+      select: { slug: true, defaultLocale: true, timezone: true },
     });
 
     const existing = await tx.academy.findMany({ where: { organizationId }, select: { name: true } });
@@ -98,6 +99,8 @@ export async function createLocationForOwner(context: TenantContext, input: NewL
     });
 
     await ensureDefaultPlan(organizationId, academy.id, organization.defaultLocale, tx);
+    // Platform billing: billable from the next period when a subscription runs (D-M10). Never `Academy.active`.
+    await addEligibilityForNewAcademy(tx, organizationId, academy.id, organization.timezone, context.actorUserId);
 
     await tx.auditLog.create({
       data: {

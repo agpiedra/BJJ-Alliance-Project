@@ -8,6 +8,7 @@ import { prisma } from "@/lib/prisma";
 import { resolveSuperAdminActionContext } from "@/lib/auth/require-super-admin";
 import { flaggedFrom } from "@/lib/billing/deadline";
 import type { ActionState } from "@/lib/action-state";
+import { lockOrganizationBilling, voidNumberedInvoice } from "@/lib/billing/subscription-service";
 
 /**
  * deadline.ts reads every stored date back via
@@ -71,7 +72,11 @@ export async function createInvoiceAction(organizationId: string, _prevState: Ac
   const organization = await prisma.organization.findUnique({ where: { id: organizationId }, select: { graceDays: true, timezone: true } });
   if (!organization) return { error: "notFound" };
 
-  await prisma.$transaction(async (tx) => {
+  const created = await prisma.$transaction(async (tx) => {
+    // Platform subscription M1a: an organization with a subscription is invoiced only through the priced, numbered flow.
+    // Checked under the billing lock a subscription start also takes, so a start can't commit between check and insert.
+    await lockOrganizationBilling(tx, organizationId);
+    if (await tx.organizationSubscription.findFirst({ where: { organizationId }, select: { id: true } })) return false;
     const created = await tx.organizationInvoice.create({
       data: {
         organizationId,
@@ -91,7 +96,9 @@ export async function createInvoiceAction(organizationId: string, _prevState: Ac
         after: { dueOn: parsed.data.dueOn, graceDaysApplied: organization.graceDays },
       },
     });
+    return true;
   });
+  if (!created) return { error: "useSubscriptionInvoice" };
 
   await revalidateOrganizationDetail(organizationId);
   return { ok: true };
@@ -110,13 +117,17 @@ export async function recordInvoicePaymentAction(invoiceId: string, paidNote: st
 
   const invoice = await prisma.organizationInvoice.findUnique({ where: { id: invoiceId } });
   if (!invoice) return { error: "notFound" };
+  // A numbered (M1a) invoice is paid only with an amount and reference (subscription-actions.ts), which keeps its history.
+  if (invoice.number) return { error: "useSubscriptionPayment" };
   if (invoice.paidAt || invoice.voidedAt) return { error: "alreadyResolved" };
 
-  await prisma.$transaction(async (tx) => {
-    await tx.organizationInvoice.update({
-      where: { id: invoiceId },
+  const recorded = await prisma.$transaction(async (tx) => {
+    // Conditional: a concurrent second recording finds no unpaid row and changes nothing (was check-then-update).
+    const updated = await tx.organizationInvoice.updateMany({
+      where: { id: invoiceId, number: null, paidAt: null, voidedAt: null },
       data: { paidAt: new Date(), paidNote: paidNote || null, recordedById: auth.context.actorUserId },
     });
+    if (updated.count !== 1) return false;
     await tx.auditLog.create({
       data: {
         actorId: auth.context.actorUserId,
@@ -128,7 +139,9 @@ export async function recordInvoicePaymentAction(invoiceId: string, paidNote: st
         after: { paidAt: new Date().toISOString(), paidNote: paidNote || null },
       },
     });
+    return true;
   });
+  if (!recorded) return { error: "alreadyResolved" };
 
   await revalidateOrganizationDetail(invoice.organizationId);
   return { ok: true };
@@ -143,8 +156,16 @@ export async function voidInvoiceAction(invoiceId: string, voidReason: string): 
   if (!invoice) return { error: "notFound" };
   if (invoice.paidAt || invoice.voidedAt) return { error: "alreadyResolved" };
 
-  await prisma.$transaction(async (tx) => {
-    await tx.organizationInvoice.update({ where: { id: invoiceId }, data: { voidedAt: new Date(), voidReason } });
+  if (invoice.number) {
+    const result = await voidNumberedInvoice(auth.context.actorUserId, invoiceId, invoice.organizationId, voidReason);
+    if (!result.ok) return { error: result.error };
+    await revalidateOrganizationDetail(invoice.organizationId);
+    return { ok: true };
+  }
+
+  const voided = await prisma.$transaction(async (tx) => {
+    const updated = await tx.organizationInvoice.updateMany({ where: { id: invoiceId, number: null, paidAt: null, voidedAt: null }, data: { voidedAt: new Date(), voidReason } });
+    if (updated.count !== 1) return false;
     await tx.auditLog.create({
       data: {
         actorId: auth.context.actorUserId,
@@ -156,7 +177,9 @@ export async function voidInvoiceAction(invoiceId: string, voidReason: string): 
         after: { voidedAt: new Date().toISOString(), voidReason },
       },
     });
+    return true;
   });
+  if (!voided) return { error: "alreadyResolved" };
 
   await revalidateOrganizationDetail(invoice.organizationId);
   return { ok: true };

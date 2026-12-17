@@ -31,6 +31,8 @@ describe("NAV_ITEMS visibility", () => {
       // admin/staff/page.tsx and admin/locations/page.tsx.
       "/admin/staff",
       "/admin/locations",
+      // Platform subscription billing (M1a) is Owner-only — see (staff)/billing/page.tsx.
+      "/billing",
     ]);
   });
 

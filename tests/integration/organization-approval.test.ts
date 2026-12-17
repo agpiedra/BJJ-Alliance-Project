@@ -2,6 +2,7 @@ import "dotenv/config";
 import { getTestPrismaClient } from "../helpers/test-db";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { hashSecret } from "../../src/lib/crypto";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 const sendTransactionalEmailMock = vi.fn(async (_to: string, _subject: string, _bodyLines: string[]) => ({ success: true, outcome: "accepted" as const }));
 vi.mock("@/lib/email/send-transactional-email", () => ({
@@ -34,6 +35,7 @@ async function cleanup() {
     await prisma.invitation.deleteMany({ where: { organizationId: { in: cleanupOrgIds } } });
     await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: cleanupOrgIds } } });
     await prisma.paymentPlan.deleteMany({ where: { organizationId: { in: cleanupOrgIds } } }); // approval seeds a default plan
+    await deletePlatformBillingForTest(prisma, cleanupOrgIds);
     await prisma.academy.deleteMany({ where: { organizationId: { in: cleanupOrgIds } } });
     await prisma.organization.deleteMany({ where: { id: { in: cleanupOrgIds } } });
   }

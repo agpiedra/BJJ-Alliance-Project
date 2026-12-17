@@ -275,6 +275,11 @@ model Organization {
   promotionCredits    PromotionCredit[]
   beltRanks           BeltRank[]
   invoices            OrganizationInvoice[]
+  subscription               OrganizationSubscription?
+  subscriptionPrices         OrganizationSubscriptionPrice[]
+  billingEligibility         AcademyBillingEligibility[]
+  invoiceLines               OrganizationInvoiceLine[]
+  invoicePayments            OrganizationInvoicePayment[]
   promotionConfigs    PromotionConfig[]
   paymentPlans        PaymentPlan[]
   paymentPeriods      PaymentPeriod[]
@@ -365,11 +370,147 @@ model OrganizationInvoice {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
+  /// Platform subscription M1a (docs/PLATFORM-SUBSCRIPTION-M1-PLAN.md). All null on a legacy dates-only invoice (never
+  /// backfilled); all set together, once, on a numbered invoice, and never changed afterwards (database trigger).
+  number                String?   @unique
+  currency              Currency?
+  billableLocationCount Int?
+  totalAmount           Decimal?  @db.Decimal(10, 2)
+  /// The price-schedule row (its `effectiveFrom`) the invoice was priced from.
+  priceEffectiveFrom    DateTime? @db.Date
+
   organization         Organization @relation(fields: [organizationId], references: [id])
+  lines                OrganizationInvoiceLine[]
+  payments             OrganizationInvoicePayment[]
   recordedBy           User?        @relation("OrganizationInvoiceRecordedBy", fields: [recordedById], references: [id])
   reviewAcknowledgedBy User?        @relation("OrganizationInvoiceReviewAcknowledgedBy", fields: [reviewAcknowledgedById], references: [id])
 
+  @@unique([organizationId, id])
   @@index([organizationId])
+}
+
+/// Platform subscription billing M1a (docs/PLATFORM-SUBSCRIPTION-M1-PLAN.md rev 3). Platform billing only: never shares a
+/// model, action or term with student dues. No row exists for an organization until approval (new organizations) or an
+/// explicit platform-admin start (organizations approved before M1a); the migration writes none.
+enum SubscriptionStatus {
+  TRIAL
+  ACTIVE
+  EXEMPT
+  ENDED
+}
+
+enum LocationRateKind {
+  FIRST_LOCATION
+  ADDITIONAL_LOCATION
+}
+
+enum PlatformPaymentMethod {
+  BANK_TRANSFER
+  CASH
+  OTHER
+}
+
+/// One per organization. Dates are calendar dates in the organization's time zone. Period k starts on
+/// `billingAnchorOn` plus k months (month-end clamped, always from the anchor) and is billed in advance.
+model OrganizationSubscription {
+  id              String             @id @default(cuid())
+  organizationId  String             @unique
+  status          SubscriptionStatus
+  currency        Currency           @default(USD)
+  trialStartsOn   DateTime?          @db.Date
+  trialEndsOn     DateTime?          @db.Date
+  billingAnchorOn DateTime?          @db.Date
+  startedById     String?
+  endedAt         DateTime?
+  endedById       String?
+  createdAt       DateTime           @default(now())
+  updatedAt       DateTime           @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+}
+
+/// Append-only price schedule. The price for a period starting on S is the row with the greatest `effectiveFrom` <= S.
+/// Never updated; deletable only while still in the future and unused (database trigger).
+model OrganizationSubscriptionPrice {
+  id                      String   @id @default(cuid())
+  organizationId          String
+  effectiveFrom           DateTime @db.Date
+  firstLocationPrice      Decimal  @db.Decimal(10, 2)
+  additionalLocationPrice Decimal  @db.Decimal(10, 2)
+  currency                Currency
+  createdById             String?
+  createdAt               DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+
+  @@unique([organizationId, effectiveFrom])
+}
+
+/// Billing eligibility per location, separate from `Academy.active` (D-M5): `[eligibleFrom, eligibleUntil)`. Never
+/// overlapping per academy (trigger), never deleted; only `eligibleUntil` may be set, once. Reopening inserts a row.
+model AcademyBillingEligibility {
+  id             String    @id @default(cuid())
+  organizationId String
+  academyId      String
+  eligibleFrom   DateTime  @db.Date
+  eligibleUntil  DateTime? @db.Date
+  startedById    String?
+  endedById      String?
+  endNote        String?
+  createdAt      DateTime  @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id])
+  academy      Academy      @relation(fields: [organizationId, academyId], references: [organizationId, id])
+
+  @@index([organizationId])
+  @@index([academyId])
+}
+
+/// One immutable line per billed location on a numbered invoice.
+model OrganizationInvoiceLine {
+  id             String           @id @default(cuid())
+  organizationId String
+  invoiceId      String
+  academyId      String
+  position       Int
+  rateKind       LocationRateKind
+  locationName   String
+  unitPrice      Decimal          @db.Decimal(10, 2)
+  amount         Decimal          @db.Decimal(10, 2)
+
+  organization Organization        @relation(fields: [organizationId], references: [id])
+  invoice      OrganizationInvoice @relation(fields: [organizationId, invoiceId], references: [organizationId, id])
+  academy      Academy             @relation(fields: [organizationId, academyId], references: [organizationId, id])
+
+  @@unique([invoiceId, position])
+  @@unique([invoiceId, academyId])
+  @@index([organizationId])
+}
+
+/// Payment history for numbered invoices: append-only. A reversal sets the reversal fields once; a later payment is a
+/// new row. At most one non-reversed payment per invoice (partial unique index in the migration).
+model OrganizationInvoicePayment {
+  id             String                @id @default(cuid())
+  organizationId String
+  invoiceId      String
+  amount         Decimal               @db.Decimal(10, 2)
+  currency       Currency
+  method         PlatformPaymentMethod
+  reference      String?
+  /// `reference` upper-cased with spaces and dashes removed; unique among non-reversed payments.
+  referenceKey   String?
+  receivedOn     DateTime              @db.Date
+  recordedById   String
+  recordedAt     DateTime              @default(now())
+  reversedAt     DateTime?
+  reversedById   String?
+  reversalReason String?
+
+  organization Organization        @relation(fields: [organizationId], references: [id])
+  invoice      OrganizationInvoice @relation(fields: [organizationId, invoiceId], references: [organizationId, id])
+
+  @@index([organizationId])
+  @@index([invoiceId])
 }
 
 /// MULTI_ACADEMY_AND_KIDS_BELTS.md Phase 4 — per-organization branding.
@@ -507,6 +648,8 @@ model Academy {
   auditLogs         AuditLog[]
   kioskAttempts     KioskAttempt[]
   queuedCheckIns    QueuedCheckIn[]
+  billingEligibility   AcademyBillingEligibility[]
+  invoiceLines         OrganizationInvoiceLine[]
 
   // Composite FK target: MULTI_ACADEMY_AND_KIDS_BELTS.md Phase 1 requires
   // e.g. "a student's home branch belongs to the same organization" enforced

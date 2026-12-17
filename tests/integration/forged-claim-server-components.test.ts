@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { getTestPrismaClient } from "../helpers/test-db";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 vi.mock("@/lib/email/send-transactional-email", () => ({
   sendTransactionalEmail: vi.fn(async () => ({ success: true })),
@@ -33,6 +34,7 @@ const { default: PaymentsPage } = await import("../../src/app/[locale]/(staff)/p
 const { default: StudentsPage } = await import("../../src/app/[locale]/(staff)/students/page");
 const { default: StaffManagementPage } = await import("../../src/app/[locale]/(staff)/admin/staff/page");
 const { default: LocationsPage } = await import("../../src/app/[locale]/(staff)/admin/locations/page");
+const { default: BillingPage } = await import("../../src/app/[locale]/(staff)/billing/page");
 
 const prisma = getTestPrismaClient();
 
@@ -150,6 +152,7 @@ const STAFF_PAGES = [
   ["payments", () => PaymentsPage()],
   ["staff management (Owner only)", () => StaffManagementPage()],
   ["locations (Owner only)", () => LocationsPage()],
+  ["platform billing (Owner only)", () => BillingPage()],
 ] as const;
 
 describe("a forged or stale staff claim is stopped by the page, not the middleware", () => {
@@ -181,6 +184,7 @@ describe("a forged or stale staff claim is stopped by the page, not the middlewa
     await prisma.paymentPlan.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.staffAssignment.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: orgIds } } });
+    await deletePlatformBillingForTest(prisma, orgIds);
     await prisma.academy.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.promotionConfig.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.beltRank.deleteMany({ where: { organizationId: { in: orgIds } } });
@@ -213,6 +217,13 @@ describe("a forged or stale staff claim is stopped by the page, not the middlewa
     });
     currentSession = { user: { id: instructor.id }, activeOrganizationId: org.organizationId, access: { staff: true, portal: true } };
     expect(await outcomeOf(StaffManagementPage())).toEqual({ notFound: true });
+    // Platform subscription billing (M1a, D-M7): the Owner only.
+    expect(await outcomeOf(BillingPage())).toEqual({ notFound: true });
+    await prisma.organizationMembership.update({
+      where: { userId_organizationId: { userId: instructor.id, organizationId: org.organizationId } },
+      data: { role: "DIRECTOR" },
+    });
+    expect(await outcomeOf(BillingPage())).toEqual({ notFound: true });
   });
 
   it("REQUIRED: a claim cannot name an organization the person does not belong to", async () => {

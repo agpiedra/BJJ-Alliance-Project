@@ -4,6 +4,7 @@ import { NextRequest } from "next/server";
 import { decode } from "next-auth/jwt";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { getTestPrismaClient } from "../helpers/test-db";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 /**
  * docs/LOGIN_THROTTLING_PLAN.md (rev 2), against the isolated test database.
@@ -295,6 +296,7 @@ describe("login throttling (docs/LOGIN_THROTTLING_PLAN.md)", () => {
     await prisma.paymentPlan.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.staffAssignment.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: orgIds } } });
+    await deletePlatformBillingForTest(prisma, orgIds);
     await prisma.academy.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.promotionConfig.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.beltRank.deleteMany({ where: { organizationId: { in: orgIds } } });

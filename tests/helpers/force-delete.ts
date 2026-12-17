@@ -12,3 +12,21 @@ export async function forceDeleteForTest(prisma: ReturnType<typeof getTestPrisma
     for (const s of statements) await tx.$executeRawUnsafe(s.sql, ...(s.params ?? []));
   });
 }
+
+/**
+ * TEST CLEANUP ONLY. Since platform subscription M1a, approving an organization or adding a location writes billing rows
+ * (subscription, price, eligibility; issued invoices add lines and payments). The database refuses to delete eligibility
+ * rows, lines, payments and numbered invoices, and their foreign keys RESTRICT organization and academy deletes. A test
+ * that tears down its own organizations calls this first. Blank ids are dropped, so an empty list is a no-op.
+ */
+export async function deletePlatformBillingForTest(prisma: ReturnType<typeof getTestPrismaClient>, organizationIds: (string | undefined | null)[]): Promise<void> {
+  const ids = organizationIds.filter((id): id is string => typeof id === "string" && id.length > 0);
+  if (ids.length === 0) return;
+  const where = `WHERE "organizationId" = ANY($1::text[])`;
+  const tables = ["OrganizationInvoicePayment", "OrganizationInvoiceLine", "AcademyBillingEligibility", "OrganizationSubscriptionPrice", "OrganizationSubscription"];
+  await forceDeleteForTest(
+    prisma,
+    ...tables.map((table) => ({ sql: `DELETE FROM "${table}" ${where}`, params: [ids] })),
+    { sql: `DELETE FROM "OrganizationInvoice" ${where} AND "number" IS NOT NULL`, params: [ids] },
+  );
+}

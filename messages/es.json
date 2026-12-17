@@ -449,7 +449,8 @@
       "operations": "Operación",
       "analytics": "Análisis",
       "academy": "Academia"
-    }
+    },
+    "billing": "Facturación"
   },
   "staffShell": {
     "themeToggle": "Tema",
@@ -2520,7 +2521,10 @@
         "students": "Alumnos (activos/total)",
         "attendance30d": "Asistencia (30d)",
         "billing": "Facturación",
-        "actions": "Acciones"
+        "actions": "Acciones",
+        "billableLocations": "Sedes facturables",
+        "nextInvoice": "Próxima factura",
+        "outstanding": "Pendiente"
       },
       "rowActions": {
         "suspend": "Suspender",
@@ -2672,7 +2676,16 @@
           "unavailable": "La invitación ya no se podía usar al comprobarla después del envío, así que su enlace no funciona. Usa “Reenviar invitación” en la página de la organización.",
           "failed": "No se pudieron actualizar los registros de la invitación después del envío, así que no se sabe si su enlace funciona. Revisa la página de la organización antes de reenviar."
         }
-      }
+      },
+      "filterAllSubscription": "Todas las suscripciones",
+      "filterTrialEnding": "Prueba termina en 7 días o menos",
+      "filterTrialEnded": "Prueba terminada, sin factura",
+      "filterExempt": "Exenta",
+      "filterZeroBillable": "0 sedes facturables",
+      "noSubscription": "Sin suscripción",
+      "exempt": "Exenta",
+      "nextInvoiceFrom": "{total} desde el {date}",
+      "plusNotRecorded": "+ monto no registrado"
     },
     "admins": {
       "heading": "Administradores de plataforma",
@@ -2808,7 +2821,12 @@
   "billing": {
     "banner": {
       "due": "Tu cuenta está atrasada (desde {dueOn}). Por favor gestiona el pago antes del {deadline}.",
-      "graceExpired": "Tu cuenta está significativamente atrasada (desde {dueOn}). La fecha límite del {deadline} ya pasó — por favor contáctanos lo antes posible."
+      "graceExpired": "Tu cuenta está significativamente atrasada (desde {dueOn}). La fecha límite del {deadline} ya pasó — por favor contáctanos lo antes posible.",
+      "amountDue": "Monto adeudado: {amount} {currency}.",
+      "viewBilling": "Ver facturación",
+      "contactOwner": "Pedile al Dueño de tu academia que gestione el pago.",
+      "trialEnds": "Tu prueba gratuita termina el {date}. La facturación empieza al día siguiente.",
+      "multipleDeadlines": "Hay varias facturas atrasadas con fechas límite distintas; se muestra la más temprana."
     },
     "status": {
       "CURRENT": "Al día",
@@ -2849,8 +2867,175 @@
           "noteRequired": "Se requiere una nota.",
           "reasonRequired": "Se requiere un motivo.",
           "alreadyResolved": "Esta factura ya está pagada o anulada.",
-          "invalidExtension": "Los días de extensión deben ser un número entero no negativo."
+          "invalidExtension": "Los días de extensión deben ser un número entero no negativo.",
+          "useSubscriptionPayment": "Registrá este pago con su monto y referencia (factura numerada)."
         }
+      }
+    },
+    "subscription": {
+      "heading": "Suscripción a la plataforma",
+      "none": "Todavía no hay suscripción. Las organizaciones aprobadas antes de la facturación por suscripción no se facturan hasta iniciar una aquí.",
+      "status": {
+        "TRIAL": "Prueba",
+        "ACTIVE": "Activa",
+        "EXEMPT": "Exenta",
+        "ENDED": "Terminada"
+      },
+      "trial": "Prueba {start} – {end}",
+      "anchor": "Los períodos de facturación empiezan el {date}",
+      "start": {
+        "mode": "Iniciar como",
+        "modes": {
+          "TRIAL": "Prueba de 30 días",
+          "NO_TRIAL": "Facturar desde la fecha de inicio",
+          "EXEMPT": "Exenta (nunca se factura)"
+        },
+        "startsOn": "Fecha de inicio",
+        "submit": "Iniciar suscripción",
+        "help": "Cada sede se factura desde la fecha de inicio, salvo que elijas una fecha posterior o la desmarques. Las fechas no pueden estar en el pasado.",
+        "locationsHeading": "Sedes facturables",
+        "locationFrom": "Desde (vacío = fecha de inicio)",
+        "locationFromFor": "Fecha de inicio de facturación de {name}",
+        "leftOut": "Sin facturar por ahora; sigue abierta y se puede inscribir más adelante."
+      },
+      "prices": {
+        "heading": "Precios",
+        "none": "Sin precios.",
+        "row": "Desde el {date}: primera sede {first} · cada sede adicional {additional}",
+        "inEffect": "Vigente",
+        "scheduled": "Programado",
+        "cancel": "Cancelar",
+        "effectiveFrom": "Rige desde",
+        "schedule": "Programar cambio de precio",
+        "help": "Con al menos 30 días de anticipación. Aplica a los períodos que empiezan en esa fecha o después; las facturas emitidas nunca cambian."
+      },
+      "pricing": {
+        "firstLocation": "Primera sede",
+        "additionalLocation": "Sede adicional",
+        "total": "Total",
+        "summary": "Primera sede {first} · cada sede adicional {additional}",
+        "scheduledChange": "Nuevos precios desde el {date}: primera sede {first}, cada sede adicional {additional}.",
+        "noBillableLocations": "No hay sedes facturables: no se emitirá ninguna factura.",
+        "nextPeriodNote": "Las sedes agregadas ahora se facturan desde el {date}."
+      },
+      "locations": {
+        "heading": "Sedes facturables",
+        "help": "La facturación es independiente de si una sede opera. Dejar de facturar nunca desactiva una sede.",
+        "billable": "Facturable",
+        "notBillable": "No facturable",
+        "operationalActive": "En operación",
+        "operationalInactive": "Sin operar",
+        "rowOpen": "Facturada desde el {from}",
+        "rowClosed": "Facturada del {from} hasta antes del {until}",
+        "stop": "Dejar de facturar",
+        "resume": "Volver a facturar",
+        "stopFrom": "No se factura desde",
+        "resumeFrom": "Se factura de nuevo desde",
+        "note": "Nota (obligatoria)",
+        "stopHelp": "Rige desde el siguiente período de facturación que empiece en esta fecha o después. Sin prorrateo ni reembolso."
+      },
+      "issue": {
+        "heading": "Emitir factura",
+        "periodStart": "Inicio del período de facturación",
+        "preview": "Vista previa",
+        "period": "Período {start} – {end}, vence el {due}",
+        "priceRow": "Precios vigentes desde el {date}",
+        "submit": "Emitir factura por {total}",
+        "issued": "Factura emitida."
+      },
+      "end": {
+        "submit": "Terminar suscripción",
+        "confirm": "¿Terminar esta suscripción? No se podrán emitir más facturas."
+      },
+      "invoice": {
+        "number": "Factura {number}",
+        "payment": "Pago {amount} · {method} · ref. {reference} · recibido el {receivedOn}",
+        "reversed": "Revertido el {date}: {reason}",
+        "reversalReason": "Motivo de la reversión",
+        "reverse": "Revertir pago",
+        "recordPayment": "Registrar pago",
+        "amount": "Monto (USD)",
+        "method": "Método",
+        "reference": "Referencia de la transferencia",
+        "receivedOn": "Recibido el"
+      },
+      "methods": {
+        "BANK_TRANSFER": "Transferencia bancaria",
+        "CASH": "Efectivo",
+        "OTHER": "Otro"
+      },
+      "errors": {
+        "invalid": "Algo en este formulario no es válido.",
+        "notFound": "No encontrado.",
+        "noSubscription": "Esta organización no tiene suscripción.",
+        "alreadyStarted": "Esta organización ya tiene una suscripción.",
+        "notBillable": "Esta suscripción no se factura (exenta o terminada).",
+        "invalidDate": "Ingresá una fecha válida.",
+        "dateInPast": "La fecha de inicio no puede estar en el pasado.",
+        "invalidPeriod": "Esa fecha no es el inicio de un período de facturación.",
+        "periodNotStarted": "Ese período de facturación todavía no empezó. La factura se emite el primer día del período o después.",
+        "periodAlreadyInvoiced": "Ese período de facturación ya tiene una factura.",
+        "previewStale": "Algo cambió desde la vista previa (sedes, nombres o precios). Volvé a generar la vista previa antes de emitir.",
+        "noBillableLocations": "Esta organización no tiene sedes facturables en ese período.",
+        "noPrice": "No hay un precio vigente para ese período.",
+        "invalidPrice": "Ingresá precios como 35.00. El precio de la primera sede debe ser mayor que 0.",
+        "noticeTooShort": "Un cambio de precio necesita al menos 30 días de aviso.",
+        "priceDateTaken": "Ya hay un precio que rige desde esa fecha.",
+        "priceNotCancellable": "Solo se puede cancelar un cambio de precio futuro que ninguna factura haya usado.",
+        "academyNotFound": "Sede no encontrada.",
+        "notEligible": "Esta sede no se está facturando.",
+        "alreadyEligible": "Esta sede ya se está facturando.",
+        "overlapsEligibility": "Esa fecha se superpone con un período de facturación anterior de esta sede.",
+        "conflictsWithIssuedInvoice": "Ya hay una factura para un período que empieza en esa fecha o después. Anulala primero.",
+        "invoiceNotFound": "Factura no encontrada.",
+        "notNumbered": "Esta factura no tiene monto; usá los controles de solo fechas.",
+        "alreadyResolved": "Esta factura ya está pagada o anulada.",
+        "amountMismatch": "El monto debe ser exactamente el total de la factura.",
+        "referenceRequired": "Una transferencia bancaria necesita su referencia.",
+        "duplicateReference": "Esa referencia de transferencia ya está registrada en otro pago.",
+        "paymentNotFound": "Pago no encontrado o ya revertido.",
+        "reasonRequired": "Se requiere un motivo.",
+        "noteRequired": "Se requiere una nota.",
+        "staleLocations": "Las sedes cambiaron desde que se cargó la página. Recargá y elegí de nuevo.",
+        "invalidLocations": "Cada sede se puede elegir una sola vez.",
+        "locationBeforeStart": "La fecha de facturación de una sede no puede ser anterior al inicio de la suscripción."
+      }
+    },
+    "owner": {
+      "heading": "Facturación",
+      "plan": {
+        "heading": "Tu plan",
+        "none": "Tu organización no tiene suscripción a la plataforma.",
+        "status": {
+          "TRIAL": "Prueba gratuita",
+          "ACTIVE": "Activa",
+          "EXEMPT": "Exenta",
+          "ENDED": "Terminada"
+        },
+        "trialEnds": "Tu prueba gratuita termina el {date}."
+      },
+      "next": {
+        "heading": "Próxima factura (período desde el {date})",
+        "noPrice": "Todavía no hay un precio para ese período."
+      },
+      "history": {
+        "heading": "Facturas",
+        "empty": "Todavía no hay facturas.",
+        "number": "Factura {number}",
+        "legacy": "Factura",
+        "voided": "Anulada",
+        "paid": "Pagada",
+        "period": "Período {start} – {end}",
+        "total": "Total {total}",
+        "amountNotRecorded": "Monto no registrado",
+        "dueAndPayBy": "Vence el {due}. Por favor pagá a más tardar el {payBy}.",
+        "quoteReference": "Indicá {number} como referencia de la transferencia.",
+        "paidOnRef": "Pagada el {date} (referencia {reference})",
+        "paidOn": "Pagada el {date}"
+      },
+      "howToPay": {
+        "heading": "Cómo pagar",
+        "notConfigured": "Las instrucciones de pago aún no están disponibles. Contactá al soporte de Matroom para coordinar el pago."
       }
     }
   },

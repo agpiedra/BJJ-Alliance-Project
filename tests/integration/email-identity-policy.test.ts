@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { getTestPrismaClient } from "../helpers/test-db";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 /**
  * F2 (docs/STAFF_REMOVAL_FOLLOWUPS.md): one email identity policy on every account path.
@@ -129,6 +130,7 @@ describe("F2 email identity policy", () => {
     await prisma.staffAssignment.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organizationMembership.deleteMany({ where: { OR: [{ organizationId: { in: orgIds } }, { userId: { in: userIds } }] } });
     await prisma.user.updateMany({ where: { id: { in: userIds } }, data: { lastActiveOrganizationId: null } });
+    await deletePlatformBillingForTest(prisma, orgIds);
     await prisma.academy.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.beltRank.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.promotionConfig.deleteMany({ where: { organizationId: { in: orgIds } } });

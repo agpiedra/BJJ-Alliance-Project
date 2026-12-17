@@ -1,6 +1,7 @@
 import "dotenv/config";
 import { getTestPrismaClient } from "../helpers/test-db";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { deletePlatformBillingForTest } from "../helpers/force-delete";
 
 /**
  * Staff invitations match an address case-insensitively but LITERALLY. Prisma's `mode: "insensitive"` compiles to an
@@ -109,6 +110,7 @@ describe("staff invitations match addresses literally", () => {
     await prisma.staffAssignment.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organizationMembership.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.user.updateMany({ where: { id: { in: userIds } }, data: { lastActiveOrganizationId: null } });
+    await deletePlatformBillingForTest(prisma, orgIds);
     await prisma.academy.deleteMany({ where: { organizationId: { in: orgIds } } });
     await prisma.organization.deleteMany({ where: { id: { in: orgIds } } });
     const created = await prisma.user.findMany({ where: { email: { contains: suffix } }, select: { id: true } });
