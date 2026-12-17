@@ -2892,7 +2892,11 @@
         },
         "startsOn": "Start date",
         "submit": "Start subscription",
-        "help": "Every current location becomes billable from the start date. The start date can't be in the past."
+        "help": "Each location is billed from the start date unless you pick a later date or untick it. Dates can't be in the past.",
+        "locationsHeading": "Billable locations",
+        "locationFrom": "From (empty = start date)",
+        "locationFromFor": "Billing start date for {name}",
+        "leftOut": "Not billed for now; stays open and can be enrolled later."
       },
       "prices": {
         "heading": "Prices",
@@ -2991,7 +2995,10 @@
         "duplicateReference": "That transfer reference is already recorded on another payment.",
         "paymentNotFound": "Payment not found or already reversed.",
         "reasonRequired": "A reason is required.",
-        "noteRequired": "A note is required."
+        "noteRequired": "A note is required.",
+        "staleLocations": "The locations changed since this page loaded. Reload and choose again.",
+        "invalidLocations": "Each location can be chosen only once.",
+        "locationBeforeStart": "A location's billing date can't be before the subscription start date."
       }
     },
     "owner": {

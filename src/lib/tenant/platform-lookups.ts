@@ -4,7 +4,7 @@ import { deriveInitials, resolvePrimaryTheme, resolveSidebarTheme, type Resolved
 import { MATROOM_DEFAULT_BRANDING } from "@/lib/branding/default-palette";
 import { resolveDefaultBrandingVariant } from "@/lib/branding/resolve-default-variant";
 import { DateTime } from "luxon";
-import { resolveInvoiceState, isUnreviewed } from "@/lib/billing/deadline";
+import { resolveInvoiceState, isUnreviewed, type AcknowledgeableInvoice } from "@/lib/billing/deadline";
 import { loadSubscriptionListFacts, type SubscriptionListFacts } from "@/lib/billing/subscription-service";
 import { fromCents, toCents } from "@/lib/billing/subscription-pricing";
 import type { Academy, OrganizationStatus, Prisma } from "@/generated/prisma/client";
@@ -525,20 +525,7 @@ export async function listOrganizationsForPlatformAdmin(
   const lastActivityByOrg = new Map(lastActivityGroups.map((g) => [g.organizationId, g._max.occurredAt]));
 
   const summaries = organizations.map((organization) => {
-    let billingState: "DUE" | "GRACE_EXPIRED" | null = null;
-    let billingUnreviewed = false;
-    let outstandingCents = 0;
-    let outstandingIncludesUnrecorded = false;
-    for (const invoice of organization.invoices) {
-      if (invoice.totalAmount === null) outstandingIncludesUnrecorded = true;
-      else outstandingCents += toCents(invoice.totalAmount.toString());
-      const state = resolveInvoiceState(invoice, organization.timezone, now);
-      if (state === "CURRENT") continue;
-      if (!billingState || (state === "GRACE_EXPIRED" && billingState === "DUE")) {
-        billingState = state;
-        billingUnreviewed = state === "GRACE_EXPIRED" && isUnreviewed(invoice, organization.timezone, now);
-      }
-    }
+    const { billingState, billingUnreviewed, outstandingCents, outstandingIncludesUnrecorded } = summarizeOpenInvoices(organization.invoices, organization.timezone, now);
 
     return {
       id: organization.id,
@@ -579,6 +566,27 @@ export async function listOrganizationsForPlatformAdmin(
     default:
       return summaries.filter((s) => s.billingState === filters.billing);
   }
+}
+
+type OpenInvoice = AcknowledgeableInvoice & { totalAmount: { toString(): string } | null };
+
+/** One organization's open (unpaid, unvoided) invoices, folded into the list's billing columns. Pure. */
+export function summarizeOpenInvoices(invoices: OpenInvoice[], timezone: string, now: DateTime) {
+  let billingState: "DUE" | "GRACE_EXPIRED" | null = null;
+  let billingUnreviewed = false;
+  let outstandingCents = 0;
+  let outstandingIncludesUnrecorded = false;
+  for (const invoice of invoices) {
+    if (invoice.totalAmount === null) outstandingIncludesUnrecorded = true;
+    else outstandingCents += toCents(invoice.totalAmount.toString());
+    // ANY expired invoice not acknowledged for its current expiration episode keeps the organization unreviewed; it
+    // must never depend on which invoice the loop happens to see first.
+    if (isUnreviewed(invoice, timezone, now)) billingUnreviewed = true;
+    const state = resolveInvoiceState(invoice, timezone, now);
+    if (state === "CURRENT") continue;
+    if (!billingState || (state === "GRACE_EXPIRED" && billingState === "DUE")) billingState = state;
+  }
+  return { billingState, billingUnreviewed, outstandingCents, outstandingIncludesUnrecorded };
 }
 
 export interface PlatformOverview {

@@ -46,11 +46,25 @@ function ErrorLine({ error }: { error: string | null }) {
   ) : null;
 }
 
-function StartForm({ organizationId, today }: { organizationId: string; today: string }) {
+export interface StartFormLocation {
+  id: string;
+  name: string;
+  active: boolean;
+}
+
+/**
+ * D-M9: each current location is billed from the start date (default), from a later date, or left out for now. The full
+ * list is always sent, so a location added after this form was shown makes the server refuse the stale submission.
+ */
+function StartForm({ organizationId, today, locations }: { organizationId: string; today: string; locations: StartFormLocation[] }) {
   const t = useTranslations("billing.subscription");
+  const tl = useTranslations("billing.subscription.locations");
   const { isPending, error, run } = useAction();
   const [mode, setMode] = useState("TRIAL");
   const [startsOn, setStartsOn] = useState(today);
+  const [included, setIncluded] = useState<Record<string, boolean>>(() => Object.fromEntries(locations.map((l) => [l.id, true])));
+  const [from, setFrom] = useState<Record<string, string>>({});
+  const choices = () => locations.map((l) => ({ academyId: l.id, eligibleFrom: included[l.id] ? from[l.id] || startsOn : null }));
   return (
     <div className="flex flex-col gap-2">
       <p className="text-sm text-muted-foreground">{t("none")}</p>
@@ -67,10 +81,43 @@ function StartForm({ organizationId, today }: { organizationId: string; today: s
           <span>{t("start.startsOn")}</span>
           <Input type="date" min={today} value={startsOn} onChange={(e) => setStartsOn(e.target.value)} disabled={isPending} />
         </label>
-        <Button size="sm" disabled={isPending} onClick={() => run(() => startSubscriptionAction(organizationId, mode, startsOn))}>
+        <Button size="sm" disabled={isPending} onClick={() => run(() => startSubscriptionAction(organizationId, mode, startsOn, choices()))}>
           {t("start.submit")}
         </Button>
       </div>
+      {locations.length > 0 && (
+        <fieldset className="flex flex-col gap-2 text-sm" data-testid="start-locations">
+          <legend className="font-medium">{t("start.locationsHeading")}</legend>
+          {locations.map((location) => (
+            <div key={location.id} className="flex flex-wrap items-center gap-3">
+              <label className="flex min-h-11 items-center gap-2">
+                <input
+                  type="checkbox"
+                  className="size-5"
+                  checked={included[location.id] ?? true}
+                  onChange={(e) => setIncluded((prev) => ({ ...prev, [location.id]: e.target.checked }))}
+                  disabled={isPending}
+                />
+                <span>{location.name}</span>
+              </label>
+              <Pill variant="plain">{location.active ? tl("operationalActive") : tl("operationalInactive")}</Pill>
+              <label className="flex items-center gap-2">
+                <span className="text-xs text-muted-foreground">{t("start.locationFrom")}</span>
+                <Input
+                  type="date"
+                  aria-label={t("start.locationFromFor", { name: location.name })}
+                  min={startsOn}
+                  value={from[location.id] ?? ""}
+                  onChange={(e) => setFrom((prev) => ({ ...prev, [location.id]: e.target.value }))}
+                  disabled={isPending || !(included[location.id] ?? true)}
+                  className="w-44"
+                />
+              </label>
+              {!(included[location.id] ?? true) && <span className="text-xs text-muted-foreground">{t("start.leftOut")}</span>}
+            </div>
+          ))}
+        </fieldset>
+      )}
       <p className="text-xs text-muted-foreground">{t("start.help")}</p>
       <ErrorLine error={error} />
     </div>
@@ -288,7 +335,17 @@ function IssueInvoice({ organizationId, nextPeriodStart }: { organizationId: str
   );
 }
 
-export function SubscriptionSection({ organizationId, view, today }: { organizationId: string; view: SubscriptionAdminView | null; today: string }) {
+export function SubscriptionSection({
+  organizationId,
+  view,
+  today,
+  locations,
+}: {
+  organizationId: string;
+  view: SubscriptionAdminView | null;
+  today: string;
+  locations: StartFormLocation[];
+}) {
   const t = useTranslations("billing.subscription");
   const { isPending, error, run } = useAction();
   return (
@@ -296,7 +353,7 @@ export function SubscriptionSection({ organizationId, view, today }: { organizat
       <CardContent className="flex flex-col gap-4">
         <h2 className="text-sm font-semibold">{t("heading")}</h2>
         {!view ? (
-          <StartForm organizationId={organizationId} today={today} />
+          <StartForm organizationId={organizationId} today={today} locations={locations} />
         ) : (
           <>
             <div className="flex flex-wrap items-center gap-2 text-sm">

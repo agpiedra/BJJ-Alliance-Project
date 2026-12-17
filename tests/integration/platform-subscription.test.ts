@@ -771,3 +771,159 @@ describe("final round: platform organization list", () => {
     expect(ids(await lookups.listOrganizationsForPlatformAdmin({ search: org.slug, status: "PENDING" }, at("2027-02-03")))).toEqual([]);
   });
 });
+
+describe("D-M9: per-location billing start dates when starting a subscription", () => {
+  const rowsOf = (organizationId: string) =>
+    prisma.academyBillingEligibility.findMany({ where: { organizationId }, select: { academyId: true, eligibleFrom: true, eligibleUntil: true } });
+  const total = async (orgId: string, periodStart: string) => {
+    const p = await svc.previewInvoice(orgId, periodStart);
+    return p.ok ? p.preview.draft.lines.map((l) => `${l.rateKind}:${l.locationName}:${l.unitPrice}`) : p.error;
+  };
+
+  it("billable from the start, delayed and excluded: rows, invoices and later enrollment", async () => {
+    const { org, academies } = await makeOrg(["A", "B", "C"]);
+    const [a, b, c] = academies;
+    const result = await svc.startSubscription(
+      org.id,
+      ACTOR,
+      { mode: "NO_TRIAL", startsOn: "2027-01-31", locations: [{ academyId: a.id, eligibleFrom: "2027-01-31" }, { academyId: b.id, eligibleFrom: "2027-02-10" }, { academyId: c.id, eligibleFrom: null }] },
+      at("2027-01-31"),
+    );
+    expect(result).toEqual({ ok: true });
+    const rows = await rowsOf(org.id);
+    expect(rows.map((r) => [r.academyId, svc.isoOf(r.eligibleFrom)]).sort()).toEqual([[a.id, "2027-01-31"], [b.id, "2027-02-10"]].sort());
+    // No proration: B, eligible mid-period, is billed from the next period. C is not billed.
+    expect(await total(org.id, "2027-01-31")).toEqual(["FIRST_LOCATION:A:35.00"]);
+    expect(await total(org.id, "2027-02-28")).toEqual(["FIRST_LOCATION:A:35.00", "ADDITIONAL_LOCATION:B:25.00"]);
+    // The excluded location stays operational and can be enrolled later.
+    expect((await prisma.academy.findUniqueOrThrow({ where: { id: c.id } })).active).toBe(true);
+    expect(await svc.resumeLocationBilling(org.id, ACTOR, { academyId: c.id, from: "2027-03-01" }, at("2027-02-20"))).toEqual({ ok: true });
+    expect(await total(org.id, "2027-03-31")).toEqual(["FIRST_LOCATION:A:35.00", "ADDITIONAL_LOCATION:B:25.00", "ADDITIONAL_LOCATION:C:25.00"]);
+    expect((await prisma.academy.findMany({ where: { organizationId: org.id } })).every((x) => x.active)).toBe(true);
+  });
+
+  it("all locations excluded: the subscription starts and issuing is refused with no billable locations", async () => {
+    const { org, academies } = await makeOrg(["A"]);
+    expect(
+      await svc.startSubscription(org.id, ACTOR, { mode: "NO_TRIAL", startsOn: "2027-01-31", locations: [{ academyId: academies[0].id, eligibleFrom: null }] }, at("2027-01-31")),
+    ).toEqual({ ok: true });
+    expect(await total(org.id, "2027-01-31")).toBe("noBillableLocations");
+  });
+
+  it("refuses stale, cross-organization, duplicate, early and backdated choices, writing nothing", async () => {
+    const { org, academies } = await makeOrg(["A", "B"]);
+    const other = await makeOrg(["X"]);
+    const [a, b] = academies;
+    const start = (locations: { academyId: string; eligibleFrom: string | null }[], startsOn = "2027-01-31") =>
+      svc.startSubscription(org.id, ACTOR, { mode: "NO_TRIAL", startsOn, locations }, at("2027-01-20"));
+    // Stale: a location missing from the submission (added after the form was shown).
+    expect(await start([{ academyId: a.id, eligibleFrom: "2027-01-31" }])).toEqual({ ok: false, error: "staleLocations" });
+    // Cross-organization: another organization's academy in place of one of ours.
+    expect(await start([{ academyId: a.id, eligibleFrom: "2027-01-31" }, { academyId: other.academies[0].id, eligibleFrom: "2027-01-31" }])).toEqual({ ok: false, error: "staleLocations" });
+    expect(await start([{ academyId: a.id, eligibleFrom: "2027-01-31" }, { academyId: b.id, eligibleFrom: "2027-01-31" }, { academyId: a.id, eligibleFrom: null }])).toEqual({ ok: false, error: "invalidLocations" });
+    // A location date before the subscription start (and therefore before today) is refused.
+    expect(await start([{ academyId: a.id, eligibleFrom: "2027-01-30" }, { academyId: b.id, eligibleFrom: "2027-01-31" }])).toEqual({ ok: false, error: "locationBeforeStart" });
+    expect(await start([{ academyId: a.id, eligibleFrom: "not-a-date" }, { academyId: b.id, eligibleFrom: "2027-01-31" }])).toEqual({ ok: false, error: "invalidDate" });
+    expect(await start([{ academyId: a.id, eligibleFrom: "2027-01-19" }, { academyId: b.id, eligibleFrom: null }], "2027-01-19")).toEqual({ ok: false, error: "dateInPast" });
+    expect(await prisma.organizationSubscription.count({ where: { organizationId: org.id } })).toBe(0);
+    expect(await rowsOf(org.id)).toEqual([]);
+  });
+
+  it("concurrent starts: one subscription, one set of rows", async () => {
+    const { org, academies } = await makeOrg(["A"]);
+    const choice = [{ academyId: academies[0].id, eligibleFrom: "2027-01-31" }];
+    const results = await Promise.all([0, 1].map(() => svc.startSubscription(org.id, ACTOR, { mode: "NO_TRIAL", startsOn: "2027-01-31", locations: choice }, at("2027-01-31"))));
+    expect(results.filter((r) => r.ok)).toHaveLength(1);
+    expect(await rowsOf(org.id)).toHaveLength(1);
+  });
+
+  it("later enrollment is never backdated", async () => {
+    const { org, academies } = await makeOrg(["A", "B"]);
+    await svc.startSubscription(
+      org.id,
+      ACTOR,
+      { mode: "NO_TRIAL", startsOn: "2027-01-31", locations: [{ academyId: academies[0].id, eligibleFrom: "2027-01-31" }, { academyId: academies[1].id, eligibleFrom: null }] },
+      at("2027-01-31"),
+    );
+    expect(await svc.resumeLocationBilling(org.id, ACTOR, { academyId: academies[1].id, from: "2027-02-01" }, at("2027-02-05"))).toEqual({ ok: false, error: "dateInPast" });
+  });
+
+  it("the server action validates untrusted location choices before anything runs", async () => {
+    const { org } = await makeOrg(["A"]);
+    currentSession = { user: { id: ACTOR } };
+    expect(await actions.startSubscriptionAction(org.id, "NO_TRIAL", "2099-01-31", "nope" as never)).toEqual({ ok: false, error: "invalid" });
+    expect(await actions.startSubscriptionAction(org.id, "NO_TRIAL", "2099-01-31", [{ academyId: 5, eligibleFrom: null }] as never)).toEqual({ ok: false, error: "invalid" });
+    expect(await prisma.organizationSubscription.count({ where: { organizationId: org.id } })).toBe(0);
+  });
+});
+
+describe("Unreviewed platform filter: any unacknowledged expired invoice keeps the organization listed", () => {
+  const unreviewed = async (orgId: string, now: DateTime) =>
+    (await lookups.listOrganizationsForPlatformAdmin({ search: "m1a-", billing: "unreviewed" }, now)).some((r) => r.id === orgId);
+  const acknowledge = async (invoiceId: string) => {
+    currentSession = { user: { id: ACTOR } };
+    expect((await legacy.acknowledgeInvoiceReviewAction(invoiceId, "Reviewed in a synthetic test.")).error).toBeUndefined();
+  };
+  const twoExpired = async () => {
+    const { org } = await billingOrg(["A"]);
+    const first = await issued(org.id, "2027-01-31");
+    const second = await issued(org.id, "2027-02-28");
+    return { org, first: first.invoiceId, second: second.invoiceId };
+  };
+  const NOW = at("2027-03-10");
+
+  it("first invoice acknowledged, second not: listed", async () => {
+    const { org, first } = await twoExpired();
+    await acknowledge(first);
+    expect(await unreviewed(org.id, NOW)).toBe(true);
+  });
+
+  it("second invoice acknowledged, first not: listed", async () => {
+    const { org, second } = await twoExpired();
+    await acknowledge(second);
+    expect(await unreviewed(org.id, NOW)).toBe(true);
+  });
+
+  it("both acknowledged: not listed; an extension that expires again lists it again", async () => {
+    const { org, first, second } = await twoExpired();
+    await acknowledge(first);
+    await acknowledge(second);
+    expect(await unreviewed(org.id, NOW)).toBe(false);
+    await prisma.organizationInvoice.update({ where: { id: first }, data: { graceExtensionDays: 10 } });
+    expect(await unreviewed(org.id, NOW)).toBe(true);
+  });
+
+  it("the unacknowledged invoice paid or voided: not listed", async () => {
+    const paid = await twoExpired();
+    await acknowledge(paid.first);
+    expect((await pay(paid.second, "35.00", `REF-${uniq()}`, "2027-03-09")).ok).toBe(true);
+    expect(await unreviewed(paid.org.id, NOW)).toBe(false);
+
+    const voided = await twoExpired();
+    await acknowledge(voided.second);
+    expect((await svc.voidNumberedInvoice(ACTOR, voided.first, voided.org.id, "Synthetic test void.")).ok).toBe(true);
+    expect(await unreviewed(voided.org.id, NOW)).toBe(false);
+  });
+});
+
+describe("Unreviewed: both invoice orderings (pure aggregation, order controlled)", () => {
+  const due = (iso: string) => DateTime.fromISO(iso, { zone: TZ }).toJSDate();
+  const invoice = (dueOn: string, acknowledged: boolean) => {
+    const base = { dueOn: due(dueOn), graceDaysApplied: 5, graceExtensionDays: 0, paidAt: null, voidedAt: null, totalAmount: "35.00", reviewAcknowledgedForFlaggedOn: null as Date | null };
+    if (acknowledged) base.reviewAcknowledgedForFlaggedOn = DateTime.fromISO(dueOn, { zone: TZ }).plus({ days: 6 }).toJSDate();
+    return base;
+  };
+  it.each([
+    ["acknowledged first", [invoice("2027-01-31", true), invoice("2027-02-28", false)]],
+    ["acknowledged second", [invoice("2027-02-28", false), invoice("2027-01-31", true)]],
+    ["unacknowledged first", [invoice("2027-01-31", false), invoice("2027-02-28", true)]],
+    ["unacknowledged second", [invoice("2027-02-28", true), invoice("2027-01-31", false)]],
+  ])("%s: still unreviewed", (_label, invoices) => {
+    expect(lookups.summarizeOpenInvoices(invoices, TZ, at("2027-03-10")).billingUnreviewed).toBe(true);
+  });
+  it("both acknowledged in either order: not unreviewed", () => {
+    const pair = [invoice("2027-01-31", true), invoice("2027-02-28", true)];
+    expect(lookups.summarizeOpenInvoices(pair, TZ, at("2027-03-10")).billingUnreviewed).toBe(false);
+    expect(lookups.summarizeOpenInvoices([...pair].reverse(), TZ, at("2027-03-10")).billingUnreviewed).toBe(false);
+  });
+});

@@ -170,7 +170,12 @@ export default async function OrganizationDetailPage({ params }: { params: Promi
         </CardContent>
       </Card>
 
-      {(organization.status === "ACTIVE" || subscription) && <SubscriptionSection organizationId={organization.id} view={subscription} today={today} />}
+      {(organization.status === "ACTIVE" || subscription) && <SubscriptionSection
+          organizationId={organization.id}
+          view={subscription}
+          today={today}
+          locations={organization.academies.map((academy) => ({ id: academy.id, name: academy.name, active: academy.active }))}
+        />}
       <BillingSection organizationId={organization.id} graceDays={organization.graceDays} invoices={invoiceRows} hasSubscription={subscription !== null} today={today} />
 
       <Card>

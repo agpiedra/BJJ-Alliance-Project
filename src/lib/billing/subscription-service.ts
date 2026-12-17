@@ -65,7 +65,10 @@ export type BillingError =
   | "duplicateReference"
   | "paymentNotFound"
   | "reasonRequired"
-  | "noteRequired";
+  | "noteRequired"
+  | "staleLocations"
+  | "invalidLocations"
+  | "locationBeforeStart";
 
 export type BillingResult<T = Record<never, never>> = ({ ok: true } & T) | { ok: false; error: BillingError };
 
@@ -236,23 +239,45 @@ async function loadOrg(db: Tx | typeof prisma, organizationId: string): Promise<
 
 export type StartMode = "TRIAL" | "NO_TRIAL" | "EXEMPT";
 
+/** D-M9: one choice per current location. `eligibleFrom` null = not billable for now (it stays operational). */
+export interface StartLocationChoice {
+  academyId: string;
+  eligibleFrom: IsoDate | null;
+}
+
 /**
- * D-M9: an organization approved before M1a has no subscription until the platform admin starts one explicitly. Every
- * current location becomes billable from the start date. The start date is today or later — never backdated.
+ * D-M9: an organization approved before M1a has no subscription until the platform admin starts one explicitly. Each
+ * current location is billable from the start date (the default), from a later date, or not at all for now (enrolled
+ * later through `resumeLocationBilling`). The choices must name exactly the organization's current locations: a
+ * location added or removed since the form was shown, or another organization's location, is `staleLocations`.
+ * Nothing is ever backdated; `Academy.active` is never read or written here.
  */
 export async function startSubscription(
   organizationId: string,
   actorId: string,
-  input: { mode: StartMode; startsOn: IsoDate },
+  input: { mode: StartMode; startsOn: IsoDate; locations?: StartLocationChoice[] },
   now?: DateTime,
 ): Promise<BillingResult> {
   if (!isIsoDate(input.startsOn)) return { ok: false, error: "invalidDate" };
+  if (input.locations) {
+    if (new Set(input.locations.map((l) => l.academyId)).size !== input.locations.length) return { ok: false, error: "invalidLocations" };
+    for (const choice of input.locations) {
+      if (choice.eligibleFrom === null) continue;
+      if (!isIsoDate(choice.eligibleFrom)) return { ok: false, error: "invalidDate" };
+      if (choice.eligibleFrom < input.startsOn) return { ok: false, error: "locationBeforeStart" };
+    }
+  }
   return prisma.$transaction(async (tx) => {
     await lockOrganizationBilling(tx, organizationId);
     const org = await loadOrg(tx, organizationId);
     if (!org) return { ok: false, error: "noSubscription" };
     if (await tx.organizationSubscription.findFirst({ where: { organizationId }, select: { id: true } })) return { ok: false, error: "alreadyStarted" };
     if (input.startsOn < todayIn(org.timezone, now)) return { ok: false, error: "dateInPast" };
+    // Read under the billing lock: the choices must match the locations as they are now.
+    const academies = await tx.academy.findMany({ where: { organizationId }, select: { id: true } });
+    const choices: StartLocationChoice[] = input.locations ?? academies.map((a) => ({ academyId: a.id, eligibleFrom: input.startsOn }));
+    const current = new Set(academies.map((a) => a.id));
+    if (choices.length !== current.size || choices.some((c) => !current.has(c.academyId))) return { ok: false, error: "staleLocations" };
 
     const trial = input.mode === "TRIAL";
     const anchor = input.mode === "EXEMPT" ? null : trial ? addDays(input.startsOn, TRIAL_DAYS) : input.startsOn;
@@ -279,17 +304,18 @@ export async function startSubscription(
         },
       });
     }
-    const academies = await tx.academy.findMany({ where: { organizationId }, select: { id: true } });
-    for (const academy of academies) {
+    for (const choice of choices) {
+      if (choice.eligibleFrom === null) continue;
       await tx.academyBillingEligibility.create({
-        data: { organizationId, academyId: academy.id, eligibleFrom: dbDate(input.startsOn), startedById: actorId },
+        data: { organizationId, academyId: choice.academyId, eligibleFrom: dbDate(choice.eligibleFrom), startedById: actorId },
       });
     }
     await audit(tx, actorId, organizationId, "organizationSubscription.start", "OrganizationSubscription", subscription.id, {
       mode: input.mode,
       startsOn: input.startsOn,
       billingAnchorOn: anchor,
-      billableLocations: academies.length,
+      billableLocations: choices.filter((c) => c.eligibleFrom !== null).length,
+      locations: choices.map((c) => ({ academyId: c.academyId, eligibleFrom: c.eligibleFrom })),
       source: "platformAdmin",
     });
     return { ok: true };
@@ -391,7 +417,7 @@ export async function stopLocationBilling(organizationId: string, actorId: strin
 }
 
 /** Resume billing a location from `from`: always a new row, never an edit of an old one. */
-export async function resumeLocationBilling(organizationId: string, actorId: string, input: { academyId: string; from: IsoDate }): Promise<BillingResult> {
+export async function resumeLocationBilling(organizationId: string, actorId: string, input: { academyId: string; from: IsoDate }, now?: DateTime): Promise<BillingResult> {
   if (!isIsoDate(input.from)) return { ok: false, error: "invalidDate" };
   return prisma.$transaction(async (tx) => {
     await lockOrganizationBilling(tx, organizationId);
@@ -399,6 +425,8 @@ export async function resumeLocationBilling(organizationId: string, actorId: str
     const subscription = await tx.organizationSubscription.findFirst({ where: { organizationId }, select: { status: true } });
     if (!org || !subscription) return { ok: false, error: "noSubscription" };
     if (subscription.status === "ENDED") return { ok: false, error: "notBillable" };
+    // Also the path that enrolls a location left out at start (D-M9): never backdated.
+    if (input.from < todayIn(org.timezone, now)) return { ok: false, error: "dateInPast" };
     const academy = await tx.academy.findFirst({ where: { organizationId, id: input.academyId }, select: { id: true } });
     if (!academy) return { ok: false, error: "academyNotFound" };
     const rows = await tx.academyBillingEligibility.findMany({ where: { organizationId, academyId: input.academyId } });

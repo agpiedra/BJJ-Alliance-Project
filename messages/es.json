@@ -2892,7 +2892,11 @@
         },
         "startsOn": "Fecha de inicio",
         "submit": "Iniciar suscripción",
-        "help": "Todas las sedes actuales pasan a ser facturables desde la fecha de inicio. La fecha de inicio no puede estar en el pasado."
+        "help": "Cada sede se factura desde la fecha de inicio, salvo que elijas una fecha posterior o la desmarques. Las fechas no pueden estar en el pasado.",
+        "locationsHeading": "Sedes facturables",
+        "locationFrom": "Desde (vacío = fecha de inicio)",
+        "locationFromFor": "Fecha de inicio de facturación de {name}",
+        "leftOut": "Sin facturar por ahora; sigue abierta y se puede inscribir más adelante."
       },
       "prices": {
         "heading": "Precios",
@@ -2991,7 +2995,10 @@
         "duplicateReference": "Esa referencia de transferencia ya está registrada en otro pago.",
         "paymentNotFound": "Pago no encontrado o ya revertido.",
         "reasonRequired": "Se requiere un motivo.",
-        "noteRequired": "Se requiere una nota."
+        "noteRequired": "Se requiere una nota.",
+        "staleLocations": "Las sedes cambiaron desde que se cargó la página. Recargá y elegí de nuevo.",
+        "invalidLocations": "Cada sede se puede elegir una sola vez.",
+        "locationBeforeStart": "La fecha de facturación de una sede no puede ser anterior al inicio de la suscripción."
       }
     },
     "owner": {

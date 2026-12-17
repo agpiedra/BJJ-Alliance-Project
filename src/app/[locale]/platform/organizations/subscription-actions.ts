@@ -15,6 +15,7 @@ import {
   schedulePriceChange,
   startSubscription,
   stopLocationBilling,
+  type StartLocationChoice,
   type StartMode,
 } from "@/lib/billing/subscription-service";
 import { prisma } from "@/lib/prisma";
@@ -64,10 +65,26 @@ async function run(organizationId: unknown, write: (organizationId: string, acto
   return result.ok ? { ok: true } : { ok: false, error: result.error };
 }
 
-export async function startSubscriptionAction(organizationId: string, mode: string, startsOn: string): Promise<SubscriptionActionResult> {
+/** D-M9 location choices from the client: untrusted, shape-checked here; the service checks them against the database. */
+function parseLocationChoices(value: unknown): StartLocationChoice[] | null {
+  if (!Array.isArray(value) || value.length > 500) return null;
+  const choices: StartLocationChoice[] = [];
+  for (const item of value) {
+    if (typeof item !== "object" || item === null) return null;
+    const { academyId, eligibleFrom } = item as Record<string, unknown>;
+    const id = str(academyId, 64);
+    if (!id || (eligibleFrom !== null && !str(eligibleFrom, 10))) return null;
+    choices.push({ academyId: id, eligibleFrom: eligibleFrom as string | null });
+  }
+  return choices;
+}
+
+export async function startSubscriptionAction(organizationId: string, mode: string, startsOn: string, locations?: StartLocationChoice[]): Promise<SubscriptionActionResult> {
   const modes: StartMode[] = ["TRIAL", "NO_TRIAL", "EXEMPT"];
   if (!modes.includes(mode as StartMode) || !str(startsOn, 10)) return { ok: false, error: "invalid" };
-  return run(organizationId, (id, actor) => startSubscription(id, actor, { mode: mode as StartMode, startsOn }));
+  const choices = locations === undefined ? undefined : parseLocationChoices(locations);
+  if (choices === null) return { ok: false, error: "invalid" };
+  return run(organizationId, (id, actor) => startSubscription(id, actor, { mode: mode as StartMode, startsOn, locations: choices }));
 }
 
 export async function endSubscriptionAction(organizationId: string): Promise<SubscriptionActionResult> {
