@@ -159,6 +159,17 @@ async function loadPricingInputs(db: Tx | typeof prisma, organizationId: string)
 const money = (amount: string) => fromCents(toCents(amount));
 
 /** Today, or the day after the latest invoiced period start when that is today or later (never contradicts an invoice). */
+/**
+ * The day the subscription actually starts: the trial start for a trial, otherwise the billing anchor (the start date of
+ * a NO_TRIAL subscription). Null for EXEMPT, which is never invoiced. No billing eligibility may begin before it.
+ */
+function subscriptionStartsOn(subscription: { trialStartsOn: Date | null; billingAnchorOn: Date | null }): IsoDate | null {
+  const start = subscription.trialStartsOn ?? subscription.billingAnchorOn;
+  return start ? isoOf(start) : null;
+}
+
+const latestOf = (a: IsoDate, b: IsoDate | null): IsoDate => (b !== null && b > a ? b : a);
+
 async function newLocationEligibleFrom(db: Tx | typeof prisma, organizationId: string, timezone: string, today: IsoDate): Promise<IsoDate> {
   const latest = await latestIssuedPeriodStart(db, organizationId, timezone);
   return latest !== null && latest >= today ? addDays(latest, 1) : today;
@@ -216,9 +227,10 @@ export async function startTrialOnApproval(tx: Tx, organizationId: string, timez
  */
 export async function addEligibilityForNewAcademy(tx: Tx, organizationId: string, academyId: string, timezone: string, actorId: string, now?: DateTime): Promise<void> {
   await lockOrganizationBilling(tx, organizationId);
-  const subscription = await tx.organizationSubscription.findFirst({ where: { organizationId }, select: { status: true } });
+  const subscription = await tx.organizationSubscription.findFirst({ where: { organizationId }, select: { status: true, trialStartsOn: true, billingAnchorOn: true } });
   if (!subscription || subscription.status === "ENDED") return;
-  const eligibleFrom = await newLocationEligibleFrom(tx, organizationId, timezone, todayIn(timezone, now));
+  // Never before the subscription starts (a location created while a future subscription is pending).
+  const eligibleFrom = latestOf(await newLocationEligibleFrom(tx, organizationId, timezone, todayIn(timezone, now)), subscriptionStartsOn(subscription));
   const row = await tx.academyBillingEligibility.create({
     data: { organizationId, academyId, eligibleFrom: dbDate(eligibleFrom), startedById: actorId },
   });
@@ -255,17 +267,17 @@ export interface StartLocationChoice {
 export async function startSubscription(
   organizationId: string,
   actorId: string,
-  input: { mode: StartMode; startsOn: IsoDate; locations?: StartLocationChoice[] },
+  input: { mode: StartMode; startsOn: IsoDate; locations: StartLocationChoice[] },
   now?: DateTime,
 ): Promise<BillingResult> {
   if (!isIsoDate(input.startsOn)) return { ok: false, error: "invalidDate" };
-  if (input.locations) {
-    if (new Set(input.locations.map((l) => l.academyId)).size !== input.locations.length) return { ok: false, error: "invalidLocations" };
-    for (const choice of input.locations) {
-      if (choice.eligibleFrom === null) continue;
-      if (!isIsoDate(choice.eligibleFrom)) return { ok: false, error: "invalidDate" };
-      if (choice.eligibleFrom < input.startsOn) return { ok: false, error: "locationBeforeStart" };
-    }
+  // Explicit choices are required: never a silent "every location" default.
+  if (!Array.isArray(input.locations)) return { ok: false, error: "invalidLocations" };
+  if (new Set(input.locations.map((l) => l.academyId)).size !== input.locations.length) return { ok: false, error: "invalidLocations" };
+  for (const choice of input.locations) {
+    if (choice.eligibleFrom === null) continue;
+    if (!isIsoDate(choice.eligibleFrom)) return { ok: false, error: "invalidDate" };
+    if (choice.eligibleFrom < input.startsOn) return { ok: false, error: "locationBeforeStart" };
   }
   return prisma.$transaction(async (tx) => {
     await lockOrganizationBilling(tx, organizationId);
@@ -275,7 +287,7 @@ export async function startSubscription(
     if (input.startsOn < todayIn(org.timezone, now)) return { ok: false, error: "dateInPast" };
     // Read under the billing lock: the choices must match the locations as they are now.
     const academies = await tx.academy.findMany({ where: { organizationId }, select: { id: true } });
-    const choices: StartLocationChoice[] = input.locations ?? academies.map((a) => ({ academyId: a.id, eligibleFrom: input.startsOn }));
+    const choices = input.locations;
     const current = new Set(academies.map((a) => a.id));
     if (choices.length !== current.size || choices.some((c) => !current.has(c.academyId))) return { ok: false, error: "staleLocations" };
 
@@ -422,11 +434,14 @@ export async function resumeLocationBilling(organizationId: string, actorId: str
   return prisma.$transaction(async (tx) => {
     await lockOrganizationBilling(tx, organizationId);
     const org = await loadOrg(tx, organizationId);
-    const subscription = await tx.organizationSubscription.findFirst({ where: { organizationId }, select: { status: true } });
+    const subscription = await tx.organizationSubscription.findFirst({ where: { organizationId }, select: { status: true, trialStartsOn: true, billingAnchorOn: true } });
     if (!org || !subscription) return { ok: false, error: "noSubscription" };
     if (subscription.status === "ENDED") return { ok: false, error: "notBillable" };
-    // Also the path that enrolls a location left out at start (D-M9): never backdated.
+    // Also the path that enrolls a location left out at start (D-M9): never backdated, never before the subscription
+    // starts (a future subscription would otherwise give this location FIRST priority under D-M13).
     if (input.from < todayIn(org.timezone, now)) return { ok: false, error: "dateInPast" };
+    const startsOn = subscriptionStartsOn(subscription);
+    if (startsOn !== null && input.from < startsOn) return { ok: false, error: "locationBeforeStart" };
     const academy = await tx.academy.findFirst({ where: { organizationId, id: input.academyId }, select: { id: true } });
     if (!academy) return { ok: false, error: "academyNotFound" };
     const rows = await tx.academyBillingEligibility.findMany({ where: { organizationId, academyId: input.academyId } });

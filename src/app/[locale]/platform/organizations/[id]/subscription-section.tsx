@@ -62,9 +62,12 @@ function StartForm({ organizationId, today, locations }: { organizationId: strin
   const { isPending, error, run } = useAction();
   const [mode, setMode] = useState("TRIAL");
   const [startsOn, setStartsOn] = useState(today);
-  const [included, setIncluded] = useState<Record<string, boolean>>(() => Object.fromEntries(locations.map((l) => [l.id, true])));
+  // Only explicit unticks are stored; any location without an entry (including one that appeared after this state was
+  // created) is included. The checkbox and the submission both read `isIncluded`, so what is shown is what is sent.
+  const [excluded, setExcluded] = useState<Record<string, boolean>>({});
+  const isIncluded = (id: string) => !excluded[id];
   const [from, setFrom] = useState<Record<string, string>>({});
-  const choices = () => locations.map((l) => ({ academyId: l.id, eligibleFrom: included[l.id] ? from[l.id] || startsOn : null }));
+  const choices = () => locations.map((l) => ({ academyId: l.id, eligibleFrom: isIncluded(l.id) ? from[l.id] || startsOn : null }));
   return (
     <div className="flex flex-col gap-2">
       <p className="text-sm text-muted-foreground">{t("none")}</p>
@@ -94,8 +97,8 @@ function StartForm({ organizationId, today, locations }: { organizationId: strin
                 <input
                   type="checkbox"
                   className="size-5"
-                  checked={included[location.id] ?? true}
-                  onChange={(e) => setIncluded((prev) => ({ ...prev, [location.id]: e.target.checked }))}
+                  checked={isIncluded(location.id)}
+                  onChange={(e) => setExcluded((prev) => ({ ...prev, [location.id]: !e.target.checked }))}
                   disabled={isPending}
                 />
                 <span>{location.name}</span>
@@ -109,11 +112,11 @@ function StartForm({ organizationId, today, locations }: { organizationId: strin
                   min={startsOn}
                   value={from[location.id] ?? ""}
                   onChange={(e) => setFrom((prev) => ({ ...prev, [location.id]: e.target.value }))}
-                  disabled={isPending || !(included[location.id] ?? true)}
+                  disabled={isPending || !isIncluded(location.id)}
                   className="w-44"
                 />
               </label>
-              {!(included[location.id] ?? true) && <span className="text-xs text-muted-foreground">{t("start.leftOut")}</span>}
+              {!isIncluded(location.id) && <span className="text-xs text-muted-foreground">{t("start.leftOut")}</span>}
             </div>
           ))}
         </fieldset>

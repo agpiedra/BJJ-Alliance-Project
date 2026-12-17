@@ -71,10 +71,15 @@ async function makeOrg(locations: string[], status: "ACTIVE" | "PENDING" = "ACTI
   return { org, academies };
 }
 
+/** Explicit D-M9 choices: every current location of the organization billable from `from`. */
+async function everyLocation(organizationId: string, from: string) {
+  return (await prisma.academy.findMany({ where: { organizationId }, select: { id: true } })).map((a) => ({ academyId: a.id, eligibleFrom: from }));
+}
+
 /** An organization billing from `startsOn` (no trial), so its first period starts on `startsOn`. */
 async function billingOrg(locations: string[], startsOn = "2027-01-31") {
   const fx = await makeOrg(locations);
-  expect(await svc.startSubscription(fx.org.id, ACTOR, { mode: "NO_TRIAL", startsOn }, at(startsOn))).toEqual({ ok: true });
+  expect(await svc.startSubscription(fx.org.id, ACTOR, { mode: "NO_TRIAL", startsOn, locations: await everyLocation(fx.org.id, startsOn) }, at(startsOn))).toEqual({ ok: true });
   return fx;
 }
 
@@ -422,7 +427,7 @@ describe("authorization (server actions)", () => {
     const director = await user(false);
     for (const session of [null, { user: { id: director.id } }]) {
       currentSession = session;
-      expect(await actions.startSubscriptionAction(org.id, "NO_TRIAL", svc.todayIn(TZ))).toEqual({ ok: false, error: "notFound" });
+      expect(await actions.startSubscriptionAction(org.id, "NO_TRIAL", svc.todayIn(TZ), await everyLocation(org.id, svc.todayIn(TZ)))).toEqual({ ok: false, error: "notFound" });
       expect(await actions.previewInvoiceAction(org.id, svc.todayIn(TZ))).toEqual({ ok: false, error: "notFound" });
       expect(await actions.recordSubscriptionPaymentAction("any", "35.00", "CASH", "", svc.todayIn(TZ))).toEqual({ ok: false, error: "notFound" });
     }
@@ -433,8 +438,8 @@ describe("authorization (server actions)", () => {
     const { org } = await makeOrg(["A", "B"]);
     currentSession = { user: { id: (await user(true)).id } };
     const today = svc.todayIn(TZ);
-    expect(await actions.startSubscriptionAction(org.id, "BOGUS", today)).toEqual({ ok: false, error: "invalid" });
-    expect(await actions.startSubscriptionAction(org.id, "NO_TRIAL", today)).toEqual({ ok: true });
+    expect(await actions.startSubscriptionAction(org.id, "BOGUS", today, await everyLocation(org.id, today))).toEqual({ ok: false, error: "invalid" });
+    expect(await actions.startSubscriptionAction(org.id, "NO_TRIAL", today, await everyLocation(org.id, today))).toEqual({ ok: true });
     const preview = await actions.previewInvoiceAction(org.id, today);
     expect(preview.preview?.total).toBe("60.00");
     expect(await actions.issueInvoiceAction(org.id, today, preview.preview!.fingerprint)).toEqual({ ok: true });
@@ -517,7 +522,7 @@ describe("corrections: no zero-dollar invoice", () => {
       }),
     ).rejects.toThrow();
     const exempt = await makeOrg(["E"]);
-    expect(await svc.startSubscription(exempt.org.id, ACTOR, { mode: "EXEMPT", startsOn: "2027-01-31" }, now)).toEqual({ ok: true });
+    expect(await svc.startSubscription(exempt.org.id, ACTOR, { mode: "EXEMPT", startsOn: "2027-01-31", locations: await everyLocation(exempt.org.id, "2027-01-31") }, now)).toEqual({ ok: true });
     expect(await svc.previewInvoice(exempt.org.id, "2027-01-31")).toEqual({ ok: false, error: "notBillable" });
   });
 
@@ -655,7 +660,7 @@ describe("corrections: the Owner's next-invoice estimate", () => {
 describe("corrections: banners (plan §8)", () => {
   it("the trial-ending notice shows the Owner only, from day 23 of the trial to its last day", async () => {
     const { org } = await makeOrg(["A"]);
-    expect(await svc.startSubscription(org.id, ACTOR, { mode: "TRIAL", startsOn: "2027-01-01" }, at("2027-01-01"))).toEqual({ ok: true });
+    expect(await svc.startSubscription(org.id, ACTOR, { mode: "TRIAL", startsOn: "2027-01-01", locations: await everyLocation(org.id, "2027-01-01") }, at("2027-01-01"))).toEqual({ ok: true });
     const trial = (iso: string, role: "ADMIN" | "DIRECTOR" = "ADMIN") => bannerModule.resolveOwnerTrialBanner(ownerContext(org.id, role), at(iso));
     expect(await trial("2027-01-22")).toBeNull();
     expect(await trial("2027-01-23")).toEqual({ trialEndsOn: "2027-01-30" });
@@ -707,7 +712,7 @@ describe("final round: overdue banner deadlines and dates", () => {
   it("dates are the organization's calendar dates, also at a positive UTC offset", async () => {
     const tokyo = (iso: string) => DateTime.fromISO(`${iso}T12:00`, { zone: "Asia/Tokyo" });
     const { org } = await makeOrg(["A"], "ACTIVE", "Asia/Tokyo");
-    expect(await svc.startSubscription(org.id, ACTOR, { mode: "NO_TRIAL", startsOn: "2027-01-31" }, tokyo("2027-01-31"))).toEqual({ ok: true });
+    expect(await svc.startSubscription(org.id, ACTOR, { mode: "NO_TRIAL", startsOn: "2027-01-31", locations: await everyLocation(org.id, "2027-01-31") }, tokyo("2027-01-31"))).toEqual({ ok: true });
     const preview = await svc.previewInvoice(org.id, "2027-01-31");
     if (!preview.ok) throw new Error(preview.error);
     const result = await svc.issueInvoice(org.id, ACTOR, { periodStart: "2027-01-31", fingerprint: preview.preview.draft.fingerprint }, tokyo("2027-01-31"));
@@ -732,7 +737,7 @@ describe("final round: platform organization list", () => {
 
   it("trial ending within 7 days, then trial ended without an invoice", async () => {
     const { org } = await makeOrg(["A"]);
-    expect(await svc.startSubscription(org.id, ACTOR, { mode: "TRIAL", startsOn: "2027-01-01" }, at("2027-01-01"))).toEqual({ ok: true });
+    expect(await svc.startSubscription(org.id, ACTOR, { mode: "TRIAL", startsOn: "2027-01-01", locations: await everyLocation(org.id, "2027-01-01") }, at("2027-01-01"))).toEqual({ ok: true });
     expect(ids(await list("trialEnding", at("2027-01-22")))).not.toContain(org.id); // 8 days left
     expect(ids(await list("trialEnding", at("2027-01-23")))).toContain(org.id);
     expect(ids(await list("trialEnded", at("2027-01-30")))).not.toContain(org.id); // last trial day
@@ -744,7 +749,7 @@ describe("final round: platform organization list", () => {
 
   it("EXEMPT and zero billable locations are their own filters", async () => {
     const exempt = (await makeOrg(["A"])).org;
-    expect(await svc.startSubscription(exempt.id, ACTOR, { mode: "EXEMPT", startsOn: "2027-01-31" }, at("2027-01-31"))).toEqual({ ok: true });
+    expect(await svc.startSubscription(exempt.id, ACTOR, { mode: "EXEMPT", startsOn: "2027-01-31", locations: await everyLocation(exempt.id, "2027-01-31") }, at("2027-01-31"))).toEqual({ ok: true });
     const empty = (await billingOrg([])).org;
     const billed = (await billingOrg(["A"])).org;
     const now = at("2027-02-01");
@@ -925,5 +930,67 @@ describe("Unreviewed: both invoice orderings (pure aggregation, order controlled
     const pair = [invoice("2027-01-31", true), invoice("2027-02-28", true)];
     expect(lookups.summarizeOpenInvoices(pair, TZ, at("2027-03-10")).billingUnreviewed).toBe(false);
     expect(lookups.summarizeOpenInvoices([...pair].reverse(), TZ, at("2027-03-10")).billingUnreviewed).toBe(false);
+  });
+});
+
+describe("corrective round: explicit location choices and nothing billed before the subscription starts", () => {
+  const rows = async (organizationId: string) =>
+    (await prisma.academyBillingEligibility.findMany({ where: { organizationId }, select: { academyId: true, eligibleFrom: true } })).map((r) => [r.academyId, svc.isoOf(r.eligibleFrom)]);
+  const lines = async (orgId: string, periodStart: string) => {
+    const p = await svc.previewInvoice(orgId, periodStart);
+    return p.ok ? p.preview.draft.lines.map((l) => `${l.rateKind}:${l.locationName}`) : p.error;
+  };
+
+  it("the server action refuses missing location choices, writing nothing", async () => {
+    const { org } = await makeOrg(["A"]);
+    currentSession = { user: { id: (await user(true)).id } };
+    expect(await (actions.startSubscriptionAction as (...a: unknown[]) => Promise<unknown>)(org.id, "NO_TRIAL", "2099-01-31")).toEqual({ ok: false, error: "invalid" });
+    expect(await (actions.startSubscriptionAction as (...a: unknown[]) => Promise<unknown>)(org.id, "NO_TRIAL", "2099-01-31", undefined)).toEqual({ ok: false, error: "invalid" });
+    expect(await prisma.organizationSubscription.count({ where: { organizationId: org.id } })).toBe(0);
+    expect(await rows(org.id)).toEqual([]);
+  });
+
+  it("the service refuses missing location choices too (no silent all-locations default)", async () => {
+    const { org } = await makeOrg(["A"]);
+    expect(await svc.startSubscription(org.id, ACTOR, { mode: "NO_TRIAL", startsOn: "2027-01-31" } as never, at("2027-01-31"))).toEqual({ ok: false, error: "invalidLocations" });
+    expect(await prisma.organizationSubscription.count({ where: { organizationId: org.id } })).toBe(0);
+  });
+
+  it("future NO_TRIAL subscription: resuming an excluded location before the start is refused; A keeps FIRST", async () => {
+    const { org, academies } = await makeOrg(["A", "B"]);
+    const [a, b] = academies;
+    const now = at("2026-12-30");
+    expect(
+      await svc.startSubscription(org.id, ACTOR, { mode: "NO_TRIAL", startsOn: "2027-02-01", locations: [{ academyId: a.id, eligibleFrom: "2027-02-01" }, { academyId: b.id, eligibleFrom: null }] }, now),
+    ).toEqual({ ok: true });
+    expect(await svc.resumeLocationBilling(org.id, ACTOR, { academyId: b.id, from: "2027-01-01" }, now)).toEqual({ ok: false, error: "locationBeforeStart" });
+    expect(await rows(org.id)).toEqual([[a.id, "2027-02-01"]]);
+    expect(await svc.resumeLocationBilling(org.id, ACTOR, { academyId: b.id, from: "2027-02-01" }, now)).toEqual({ ok: true });
+    expect(await lines(org.id, "2027-02-01")).toEqual(["FIRST_LOCATION:A", "ADDITIONAL_LOCATION:B"]);
+  });
+
+  it("future trial: the floor is the trial start, not the billing anchor", async () => {
+    const { org, academies } = await makeOrg(["A", "B"]);
+    const [a, b] = academies;
+    const now = at("2026-12-30");
+    expect(
+      await svc.startSubscription(org.id, ACTOR, { mode: "TRIAL", startsOn: "2027-01-05", locations: [{ academyId: a.id, eligibleFrom: "2027-01-05" }, { academyId: b.id, eligibleFrom: null }] }, now),
+    ).toEqual({ ok: true });
+    expect(await svc.resumeLocationBilling(org.id, ACTOR, { academyId: b.id, from: "2027-01-04" }, now)).toEqual({ ok: false, error: "locationBeforeStart" });
+    // After the trial start but before the anchor (2027-02-04): allowed, like the locations chosen at start.
+    expect(await svc.resumeLocationBilling(org.id, ACTOR, { academyId: b.id, from: "2027-01-10" }, now)).toEqual({ ok: true });
+    expect(await lines(org.id, "2027-02-04")).toEqual(["FIRST_LOCATION:A", "ADDITIONAL_LOCATION:B"]);
+  });
+
+  it("a location created before a future subscription starts is billable from the start, not from today", async () => {
+    const { org, academies } = await makeOrg(["A"]);
+    const now = at("2026-12-30");
+    expect(
+      await svc.startSubscription(org.id, ACTOR, { mode: "NO_TRIAL", startsOn: "2027-02-01", locations: [{ academyId: academies[0].id, eligibleFrom: "2027-02-01" }] }, now),
+    ).toEqual({ ok: true });
+    const created = await prisma.academy.create({ data: { organizationId: org.id, name: "New", slug: `m1a-new-${uniq()}`, kioskTokenHash: `m1a-hash-new-${uniq()}` } });
+    await prisma.$transaction((tx) => svc.addEligibilityForNewAcademy(tx as never, org.id, created.id, TZ, ACTOR, now));
+    expect((await rows(org.id)).find(([id]) => id === created.id)).toEqual([created.id, "2027-02-01"]);
+    expect(await lines(org.id, "2027-02-01")).toEqual(["FIRST_LOCATION:A", "ADDITIONAL_LOCATION:New"]);
   });
 });

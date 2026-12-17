@@ -79,10 +79,11 @@ function parseLocationChoices(value: unknown): StartLocationChoice[] | null {
   return choices;
 }
 
-export async function startSubscriptionAction(organizationId: string, mode: string, startsOn: string, locations?: StartLocationChoice[]): Promise<SubscriptionActionResult> {
+/** `locations` is required: one explicit choice per current location (missing = refused, never "all locations"). */
+export async function startSubscriptionAction(organizationId: string, mode: string, startsOn: string, locations: StartLocationChoice[]): Promise<SubscriptionActionResult> {
   const modes: StartMode[] = ["TRIAL", "NO_TRIAL", "EXEMPT"];
   if (!modes.includes(mode as StartMode) || !str(startsOn, 10)) return { ok: false, error: "invalid" };
-  const choices = locations === undefined ? undefined : parseLocationChoices(locations);
+  const choices = parseLocationChoices(locations);
   if (choices === null) return { ok: false, error: "invalid" };
   return run(organizationId, (id, actor) => startSubscription(id, actor, { mode: mode as StartMode, startsOn, locations: choices }));
 }
